@@ -9,7 +9,7 @@ Technical status rule: documentary evidence, inventory, CLI help, or a mock does
 | Stage | Status | Current evidence |
 |---|---|---|
 | H0a | Conditional / publication-cleared | Source bytes and local inventory verified; approved generic references contain no prohibited sensitive values |
-| H1a | Not started | No fixture or harness authorized |
+| H1a | Complete — synthetic sub-assertions only | 26/26 deterministic tests pass; aggregate VAL statuses remain Pending |
 | H2a | Not started | No process experiment authorized |
 | H2b | Not started | No fencing experiment authorized |
 | H3a | Not started | No confinement experiment authorized |
@@ -110,3 +110,7 @@ All 20 acceptance criteria retain the PRD's exact stable IDs and `Not Tested` st
 ## H0a note
 
 H0a inventory is documentary evidence for the checkpoint only. It does not pass VAL-025, VAL-029, VAL-030, VAL-101–108, VAL-114, or any other technical record. No technical status changed.
+
+## H1a assertion note
+
+H1a exercises only the deterministic synthetic sub-assertions listed in `H1A_DOMAIN_CONTRACTS_REPORT.md`. VAL-003, VAL-005, VAL-007, VAL-009, VAL-010, VAL-011, VAL-012, and VAL-014 remain aggregate `Pending`; no technical VAL is marked Pass. AC-01–20 remain `Not Tested`.

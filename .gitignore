@@ -1,0 +1,70 @@
+# Secrets, credentials, and provider authentication stores
+.env
+.env.*
+!.env.example
+**/*credentials*
+**/*secret*
+**/*token*
+**/auth.json
+**/auth.db
+**/.codex/
+**/.openclaw/
+*.pem
+*.p12
+*.pfx
+*.key
+id_rsa*
+id_ed25519*
+known_hosts
+
+# SQLite runtime state
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.wal
+*.shm
+
+# Runtime sockets, process state, logs, and transcripts
+*.sock
+*.socket
+*.pid
+*.log
+logs/
+runtime/
+run/
+transcripts/
+**/*transcript*
+
+# Sensitive evidence; sanitized manifests and reports remain trackable
+evidence/raw/
+evidence/private/
+evidence/**/*.secret.*
+evidence/**/*.sensitive.*
+
+# Node.js dependencies and generated output
+node_modules/
+dist/
+build/
+coverage/
+.turbo/
+.next/
+
+# Local configuration and scratch
+.aiew-local/
+*.local
+*.local.*
+tmp/
+temp/
+
+# OS/editor files
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+._*
+Thumbs.db
+.vscode/
+.idea/

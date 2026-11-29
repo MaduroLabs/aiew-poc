@@ -8,7 +8,7 @@ Technical status rule: documentary evidence, inventory, CLI help, or a mock does
 
 | Stage | Status | Current evidence |
 |---|---|---|
-| H0a | Conditional / publication-blocked | Source bytes and local inventory verified; public-disclosure clearance remains unresolved |
+| H0a | Conditional / publication-cleared | Source bytes and local inventory verified; approved generic references contain no prohibited sensitive values |
 | H1a | Not started | No fixture or harness authorized |
 | H2a | Not started | No process experiment authorized |
 | H2b | Not started | No fencing experiment authorized |

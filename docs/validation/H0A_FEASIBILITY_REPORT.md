@@ -3,7 +3,7 @@
 Date: 2026-11-29 (Asia/Ho_Chi_Minh)<br>
 Target: `host-mac-aiew-01` (anonymized personal MacBook)<br>
 Repository branch: `chore/v1-h0a-bootstrap`<br>
-Disposition: **Conditional / publication-blocked; not a technical pass**
+Disposition: **Conditional / publication-cleared; not a technical pass**
 
 ## 1. Verified source baseline
 
@@ -33,7 +33,7 @@ The reviewed baseline supports the Owner-approved V1 hypothesis: Candidate C, Ty
 
 ## 2. Public-disclosure review
 
-Heuristic scans found no credential/token marker, private-key marker, private IPv4 address, email address, or local filesystem path in the canonical Markdown files. The baseline does contain a named candidate infrastructure/fixture host reference in the following 11 files:
+Heuristic scans found no credential/token marker, private-key marker, private IPv4/IPv6 address, email address, private hostname, SSH credential material, or local filesystem path in the canonical Markdown files. The baseline contains an approved generic candidate infrastructure/fixture reference in the following 11 files:
 
 - `docs/knowledge/00_PROJECT_KNOWLEDGE.md`
 - `docs/knowledge/01_PRODUCT_REQUIREMENTS.md`
@@ -47,7 +47,7 @@ Heuristic scans found no credential/token marker, private-key marker, private IP
 - `docs/knowledge/10_A1_ARCHITECTURE_PROPOSAL.md`
 - `docs/knowledge/11_V1_POC_EXECUTION_PLAN.md`
 
-The host label is intentionally not reproduced in this public report. Because this repository is public and the Owner has not separately cleared that private-infrastructure reference for disclosure, publication is blocked. Canonical files were not edited or normalized. The Owner must either authorize disclosure or provide replacement canonical bytes and a correspondingly updated manifest before push/PR.
+The host label is intentionally not reproduced in this report. The Owner clarification for this checkpoint explicitly approves generic references to that candidate environment, MaduroLabs, and Ruseact for public disclosure. These findings are therefore cleared; no prohibited private IP, hostname, credential, token, account identifier, or sensitive configuration was found. Canonical files were not edited or normalized, and no replacement bytes or manifest update was required.
 
 ## 3. Actual host inventory
 
@@ -120,7 +120,6 @@ Not established: effective sandbox enforcement; all-path filesystem, process, ne
 
 ## 8. Missing prerequisites and feasibility blockers
 
-- Public disclosure clearance or replacement canonical bytes for the named candidate infrastructure reference in the 11 files listed above.
 - Owner-confirmed authorized fixture paths, repositories, branch/destination, test data class, cleanup, evidence retention, and later live-test boundaries.
 - Exact Node/TypeScript dependency and App Server protocol/schema pins. The current Node version is an observation, not an approved LTS pin; TypeScript is not globally installed.
 - A separately authorized synthetic H1 fixture and a host-confinement plan before any live App Server turn.
@@ -137,12 +136,12 @@ The Owner must also decide whether the identified canonical infrastructure refer
 
 ## 10. Recommended next actions
 
-1. Resolve the public-disclosure gate and rerun the exact source hash check.
-2. Review this local H0a package and the Owner authorization packet.
-3. If cleared, authorize only a synthetic H1a fixture and minimal H2/H3 confinement planning; do not begin live inference.
+1. Preserve the exact source hashes and the cleared public-disclosure classification.
+2. Review this H0a package and the Owner authorization packet.
+3. Authorize only a synthetic H1a fixture and minimal H2/H3 confinement planning; do not begin live inference.
 4. Re-pin the observed Codex CLI/App Server protocol and generated schema only under a separately authorized, dependency-free step.
 5. Reassess H0b/H4 eligibility only after confinement evidence; do not infer subscription or cost feasibility from documentation or this session.
 
 ## 11. Final H0a disposition
 
-H0a produced a complete local inventory and clean documentary source-integrity result, but it did not prove any technical VAL or AC. The milestone is **Conditional / publication-blocked** because a public-disclosure issue remains unresolved. Technical progression is stopped at H0a. Do not proceed to H1a, H2, or H3 until the Owner clears or replaces the affected canonical content and reviews the checkpoint.
+H0a produced a complete local inventory and clean documentary source-integrity result, but it did not prove any technical VAL or AC. The milestone is **Conditional / publication-cleared** after the Owner classified the generic candidate references as approved public content. Technical progression remains stopped at H0a. Do not proceed to H1a, H2, or H3 without checkpoint review and separate authorization.

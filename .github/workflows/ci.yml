@@ -37,6 +37,9 @@ jobs:
       - name: Verify canonical source integrity
         run: pnpm run integrity
 
+      - name: Verify canonical knowledge is unchanged from main
+        run: git diff --exit-code origin/main...HEAD -- docs/knowledge
+
       - name: Check authored whitespace
         run: git diff --check origin/main...HEAD -- . ':(exclude)docs/knowledge/**'
 

@@ -6,7 +6,13 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const knowledgeDir = join(root, "docs", "knowledge");
 const manifestPath = join(knowledgeDir, "SOURCE_MANIFEST.md");
-const manifest = readFileSync(manifestPath, "utf8");
+const manifestBytes = readFileSync(manifestPath);
+const approvedManifestSha256 = "7b63c1e0586fffba46ee010570c964402d75ecee3a67a103c78bef45e0efc3b5";
+const manifestSha256 = createHash("sha256").update(manifestBytes).digest("hex");
+if (manifestSha256 !== approvedManifestSha256) {
+  throw new Error(`SOURCE_MANIFEST digest is not the approved v1.6 baseline: ${manifestSha256}`);
+}
+const manifest = manifestBytes.toString("utf8");
 const version = manifest.match(/^Version:\s*([^·\n]+)/m)?.[1]?.trim();
 if (version !== "1.6") {
   throw new Error(`expected SOURCE_MANIFEST v1.6, found ${version ?? "unknown"}`);

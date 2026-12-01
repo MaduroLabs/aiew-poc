@@ -33,6 +33,21 @@ export function subjectKey(subject: ExecutionSubject): string {
     : `task-revision:${subject.projectId}:${subject.taskId}:${subject.revision}`;
 }
 
+export function sameSubject(left: ExecutionSubject, right: ExecutionSubject): boolean {
+  if (left.kind !== right.kind) {
+    return false;
+  }
+  if (left.kind === "exploration" && right.kind === "exploration") {
+    return left.projectId === right.projectId && left.conversationId === right.conversationId;
+  }
+  if (left.kind === "task-revision" && right.kind === "task-revision") {
+    return left.projectId === right.projectId
+      && left.taskId === right.taskId
+      && left.revision === right.revision;
+  }
+  return false;
+}
+
 export function managedTaskId(subject: ExecutionSubject): string | undefined {
   return subject.kind === "task-revision" ? subject.taskId : undefined;
 }

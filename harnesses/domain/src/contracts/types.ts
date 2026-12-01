@@ -55,5 +55,5 @@ export interface AdmissionPolicy {
   readonly policyVersion: string;
   readonly subscriptionFirst: true;
   readonly allowedProviderRoute: "codex-subscription";
-  readonly meteredFallbackAllowed: false;
+  readonly meteredFallback: "deny";
 }

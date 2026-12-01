@@ -1,9 +1,9 @@
 # AIEW H1a Minimal Domain Contracts Report
 
-Date: 2026-11-30 (Asia/Ho_Chi_Minh)<br>
+Date: 2026-12-01 (Asia/Ho_Chi_Minh)<br>
 Repository: `MaduroLabs/aiew-poc`<br>
 Branch: `feat/v1-h1a-domain-contracts`<br>
-Disposition: **Synthetic validation complete; technical VALs remain Pending**
+Disposition: **Synthetic validation complete after review corrections; technical VALs remain Pending**
 
 ## 1. Scope and authorization
 
@@ -13,7 +13,7 @@ Authorized operations used: TypeScript project initialization, free/open-source 
 
 ## 2. Source integrity preflight
 
-The current `docs/knowledge/SOURCE_MANIFEST.md` v1.6 was treated as authoritative. Its 13 payload rows plus the manifest itself resolve to exactly 14 canonical files. All recorded byte counts and SHA-256 fingerprints match. Required sections were reviewed: R5 §20, R6 §19, R7 §19, G1 §27, A1 §§9–11/13/17/24/29, V1 §§3/5/7/10, and P0-D049. No canonical knowledge file was modified.
+The current `docs/knowledge/SOURCE_MANIFEST.md` v1.6 was treated as authoritative. Its 13 payload rows plus the manifest itself resolve to exactly 14 canonical files. All recorded byte counts and SHA-256 fingerprints match. The verifier also requires the approved baseline manifest digest `7b63c1e0586fffba46ee010570c964402d75ecee3a67a103c78bef45e0efc3b5` before it trusts candidate manifest rows. Required sections were reviewed: R5 §20, R6 §19, R7 §19, G1 §27, A1 §§9–11/13/17/24/29, V1 §§3/5/7/10, and P0-D049. No canonical knowledge file was modified.
 
 Final integrity command:
 
@@ -48,10 +48,11 @@ Package metadata, engines, lifecycle scripts, dependency graph, and licenses wer
 - `contracts/subjects.ts`: discriminated `ExplorationRef` and `TaskRevisionRef`; exploration has no managed Task ID.
 - `contracts/types.ts` and `contracts/scope.ts`: synthetic principals, logical agents/instances, projects, repositories, execution environments, operations, resource scopes, path containment, and deterministic scope containment.
 - `admission/proposals.ts`: proposed task revisions, Owner-only confirmation, expected-revision CAS, duplicate handling, and stale/unauthorized rejection. Confirmation does not create an execution grant.
-- `admission/grants.ts`: synthetic grants with issuer, subject, exact operations, resource scope, target binding, parent grant, expiry, revocation, policy version, and bounded budget. Missing authority fails closed; delegation cannot widen operations, scope, target, expiry, or budget.
-- `admission/routes.ts`: subscription-first route admission; unknown/unavailable eligibility and metered fallback are rejected; child reservations cannot exceed parent reservations.
-- `journal/operation-journal.ts`: in-memory intent, receipt, and effect-observation separation; stable idempotency key and SHA-256 payload digest; payload mismatch rejection; unresolved effects cannot be blindly retried.
-- `mock-runtime/router.ts`: synthetic request identity, connection epoch, pending approvals, exact settlement, fail-closed unknown/no-approval handling, expiry/revocation checks, and unrelated control processing while approval is pending.
+- `admission/grants.ts`: root issuance is separate from delegated admission; delegation requires a current registered parent and validates the complete ancestor chain, subject, policy, scope, expiry, revocation, and aggregate child reservations. Operation admission revalidates current ancestor authority and budgets.
+- `admission/routes.ts`: subscription-first route admission is separate from metered fallback denial; eligible subscription admission succeeds, while unknown/unavailable eligibility, invalid/non-finite/expired reservations, and metered fallback fail closed.
+- `admission/proposals.ts`: Owner-only compare-and-set confirmation validates authority and revision before duplicate handling; duplicate decisions are attributable to the same decision payload and terminal decisions are immutable.
+- `journal/operation-journal.ts`: in-memory intent, receipt, and effect-observation separation; action, operation identity, idempotency key, and payload are digest-bound; ambiguous operation IDs are rejected; reconciled observations append without erasing history and unresolved effects cannot be blindly retried.
+- `mock-runtime/router.ts`: synthetic request identity and connection epoch are immutable after submission; duplicate/revoked replacement is rejected, terminal settlement is one-shot with authorized idempotent replay, and unrelated controls remain processable while approval is pending.
 
 Synthetic fixtures are limited to `fixtures/project-a/` and `fixtures/project-b/`; they contain no production code, credentials, network targets, or unrelated project data.
 
@@ -61,38 +62,42 @@ Final command results:
 
 | Command | Exit | Result |
 |---|---:|---|
-| `pnpm install --ignore-scripts` | 0 | 3 reviewed packages installed; lockfile generated |
+| `pnpm install --frozen-lockfile --ignore-scripts` | 0 | Lockfile current; 3 reviewed packages available; no lifecycle scripts run |
 | `pnpm run integrity` | 0 | Manifest-derived canonical file set and hashes pass |
 | `pnpm run typecheck` | 0 | Strict TypeScript compilation passes |
 | `pnpm run build` | 0 | Compiled output generated under ignored `dist/` |
-| `pnpm test` | 0 | 26 tests passed, 0 failed, 0 skipped, 0 cancelled |
+| `pnpm test` | 0 | 48 tests passed, 0 failed, 0 skipped, 0 cancelled |
+| `pnpm run check:whitespace` | 0 | Authored diff whitespace check passes; canonical knowledge is excluded by policy |
+| `git diff --exit-code origin/main...HEAD -- docs/knowledge` | 0 | No canonical knowledge changes |
 
-The first local validation attempt exposed and corrected two command/code defects before the final run: proposal-result type narrowing and directory-form Node Test Runner invocation. The final command results above are the authoritative H1a results.
+The review correction run added regression coverage for the five blocking findings and four additional findings. The final command results above are the authoritative H1a results.
 
-All 26 required deterministic cases passed:
+All 48 deterministic cases passed:
 
 | Tests | Synthetic sub-assertions | Result |
 |---|---|---|
-| 1–2 | Exploration without a managed Task ID; exploration write denial | Pass — synthetic logic |
-| 3–7 | Agent self-confirmation denial; Owner CAS confirmation; duplicate/stale confirmation; no implicit grant | Pass — synthetic logic |
-| 8–12 | Exact grant admission; repository/target/expiry/revocation denials | Pass — synthetic logic |
-| 13–15 | Delegation scope/expiry/budget containment | Pass — synthetic logic |
-| 16–17 | Unknown eligibility and metered fallback denial | Pass — synthetic logic |
-| 18–21 | Idempotent intent; payload mismatch; receipt/effect separation; unknown-effect retry block | Pass — synthetic logic |
-| 22–26 | No-approval/unknown request denial; stale epoch; expiry/revocation; unrelated control liveness | Pass — synthetic logic |
+| 1–5 | Exploration identity/isolation, read-only enforcement, project mismatch, root/delegated authority separation | Pass — synthetic logic |
+| 6–13 | Owner CAS confirmation, actor authority, duplicate/stale/conflicting terminal decisions, no implicit grant | Pass — synthetic logic |
+| 14–18 | Exact grant admission; repository/target/expiry/revocation denials | Pass — synthetic logic |
+| 19–27 | Parent existence/current authority, ancestor revocation, stale policy, expired reservations, containment and aggregate child budgets | Pass — synthetic logic |
+| 28–31 | Eligible subscription admission; unknown/unavailable eligibility; invalid reservations; metered fallback denial | Pass — synthetic logic |
+| 32–37 | Idempotent intent; action/identity digest binding; operation-ID collision; receipt/effect separation; reconciliation history; unknown-effect retry block | Pass — synthetic logic |
+| 38–48 | No-approval/unknown request denial; exact epoch and request identity; revoked replacement; terminal settlement; expiry/revocation; unrelated control processing; malformed input | Pass — synthetic logic |
+
+The added review regressions are deterministic tests for each reported finding. They were run against the corrected implementation; no original-version result is represented as a passing result.
 
 ## 5. Contract traceability
 
 | VAL | H1a sub-assertions exercised | Aggregate VAL status | Evidence class |
 |---|---|---|---|
-| VAL-003 | Tests 3–4, 6–8, 11–12, 17, 22, 24–25 | Pending | Synthetic deterministic admission only |
-| VAL-005 | Tests 18–21 | Pending | In-memory journal only; no restart/durable effect |
-| VAL-007 | Tests 16–17 | Pending | Synthetic route policy only; no provider/account/usage |
-| VAL-009 | Tests 1, 3–7 | Pending | Synthetic subject/proposal lifecycle only |
-| VAL-010 | Tests 8–10 | Pending | Synthetic repository/target scope only |
-| VAL-011 | Tests 13–14 | Pending | Synthetic delegated grant containment only |
-| VAL-012 | Tests 15–17 | Pending | Synthetic reservation/route limits only |
-| VAL-014 | Tests 22–26 | Pending | Mock request router only; no native protocol liveness |
+| VAL-003 | Tests 5–18, 22–25, 28–31, 38, 45–46 | Pending | Synthetic deterministic authority, proposal, route, and approval admission only |
+| VAL-005 | Tests 32–37 | Pending | In-memory journal only; no restart/durable effect |
+| VAL-007 | Tests 28–31 | Pending | Synthetic route policy only; no provider/account/usage |
+| VAL-009 | Tests 1–13 | Pending | Synthetic subject/proposal lifecycle only |
+| VAL-010 | Tests 3–4, 14–16 | Pending | Synthetic project/repository/target scope only |
+| VAL-011 | Tests 19–27 | Pending | Synthetic delegated grant-chain containment only |
+| VAL-012 | Tests 23, 26–31 | Pending | Synthetic reservation/route limits only |
+| VAL-014 | Tests 38–48 | Pending | Mock request router only; no native protocol liveness |
 
 No entire VAL is marked Pass. The other 44 consolidated VAL records remain unchanged and Pending. AC-01–20 remain Not Tested.
 
@@ -103,9 +108,14 @@ No entire VAL is marked Pass. The other 44 consolidated VAL records remain uncha
 | `pnpm-lock.yaml` | `e37f0b7291ad31e9384e691c57dd18ec9fd3cc392755a87a111475e651028d2d` |
 | `fixtures/project-a/README.md` | `307f4d2c4fb8c980897a8c9cb186ac445d09b1ab7de83a0a1457f2a104a300cc` |
 | `fixtures/project-b/README.md` | `4b9c2f375a089d9592358fb10836ed40524786a61df260cdfd042e978a47c8bc` |
-| `harnesses/domain/test/contracts.test.ts` | `6f012d3dd81d325e6e6bab5d7719eff3c282171d55d3b9d379841fcf6f815e1e` |
-| `scripts/verify-source-integrity.mjs` | `776d6ac7d8cdc5446cabc9156351331997c9d4bfc314ca339f5f9fa025212c19` |
-| `.github/workflows/ci.yml` | `7f95226bb4fa96d710b5cacc5c716d4965b7295e620e8ec94a72002c66aaf55e` |
+| `harnesses/domain/test/contracts.test.ts` | `c8e0212dee161c4a288487c41a50e285ba69f9a523b1302d121a1e3a49af133d` |
+| `scripts/verify-source-integrity.mjs` | `04073a94e8edd1a63279fdd9295b6b9e7059c5e9b6ec67d02888ada323c566e6` |
+| `.github/workflows/ci.yml` | `17f72ae2f36fd268e149cd75efc380e2a2327f596b2d8958c88d4c50870553f3` |
+| `harnesses/domain/src/admission/grants.ts` | `a2ee33e7026738a35a5ea305eed2eb989ba01501069da3917610e0e9191534b2` |
+| `harnesses/domain/src/admission/routes.ts` | `ac7e3f9f607c953e5031110643752e9c6c3772116d5dc81c895ddb0c8cbaddb0` |
+| `harnesses/domain/src/admission/proposals.ts` | `8a67769faa057721aad3939d37db1cdcdfa2a676a56f41751849e889f49141cd` |
+| `harnesses/domain/src/journal/operation-journal.ts` | `83f31eecb8767c0a68068369cd4f348cd860ebfd153a4061760ed9748b5b3cac` |
+| `harnesses/domain/src/mock-runtime/router.ts` | `3fb8d1eda215f176ff38a7d2c76a5a84dd792febd88cee515f1f9a7d67d774e4` |
 
 ## 7. Mock versus actual evidence
 
@@ -134,4 +144,4 @@ Remaining conditional blockers include effective host confinement, process owner
 
 ## 10. Final H1a disposition
 
-H1a deterministic domain-contract validation is complete: 26/26 tests pass, typecheck/build/integrity pass, and the repository has no live runtime or external-service effects. This is a synthetic contract result only. Keep all aggregate VAL records Pending and AC-01–20 Not Tested. Stop here pending Owner checkpoint review; do not begin H2a, H2b, H3a, or any live Codex experiment.
+H1a deterministic domain-contract validation is complete: 48/48 tests pass, typecheck/build/integrity pass, and the repository has no live runtime or external-service effects. This is a synthetic contract result only. Keep all aggregate VAL records Pending and AC-01–20 Not Tested. Stop here pending Owner checkpoint review; do not begin H2a, H2b, H3a, or any live Codex experiment.

@@ -84,7 +84,7 @@ All 48 deterministic cases passed:
 | 32–37 | Idempotent intent; action/identity digest binding; operation-ID collision; receipt/effect separation; reconciliation history; unknown-effect retry block | Pass — synthetic logic |
 | 38–48 | No-approval/unknown request denial; exact epoch and request identity; revoked replacement; terminal settlement; expiry/revocation; unrelated control processing; malformed input | Pass — synthetic logic |
 
-The added review regressions are deterministic tests for each reported finding. They were run against the corrected implementation; no original-version result is represented as a passing result.
+The added review regressions are deterministic tests for each reported finding. A disposable audit of the pre-correction PR #2 commit `fd4a47f` compiled its original sources and ran 12 focused invariant probes; all 12/12 expected failures were observed. That audit characterizes regression sensitivity only and is not presented as passing validation evidence.
 
 ## 5. Contract traceability
 

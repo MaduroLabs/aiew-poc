@@ -1,0 +1,24 @@
+{
+  "name": "aiew-poc",
+  "version": "0.1.0-h1a",
+  "private": true,
+  "description": "Disposable AIEW H1a domain-contract validation harness.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": "22.23.2",
+    "pnpm": "12.16.1"
+  },
+  "packageManager": "pnpm@12.16.1",
+  "scripts": {
+    "integrity": "node scripts/verify-source-integrity.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "test": "pnpm build && node --test dist/harnesses/domain/test/*.test.js",
+    "check:whitespace": "git diff --check origin/main...HEAD -- . ':(exclude)docs/knowledge/**'"
+  },
+  "devDependencies": {
+    "@types/node": "22.15.0",
+    "typescript": "5.9.3"
+  }
+}

@@ -6,7 +6,7 @@ This is a disposable technical-validation repository for AIEW. It validates feas
 
 ## Canonical sources and integrity
 
-Treat `docs/knowledge/` and `SOURCE_MANIFEST.md` as the canonical research baseline. Before dependent work, verify exact raw-byte sizes and SHA-256 fingerprints, required reviewed sections, and the exact 14-file baseline. Do not normalize, regenerate, fabricate, or silently edit canonical sources.
+Treat the files under `docs/knowledge/` and its current `docs/knowledge/SOURCE_MANIFEST.md` as the canonical research baseline. The manifest's current version, filename rows, byte counts, and SHA-256 fingerprints are authoritative; do not hardcode a historical file count or substitute a stale list. Before dependent work, verify the manifest-derived file set, exact raw-byte sizes and fingerprints, and required reviewed sections. Do not normalize, regenerate, fabricate, or silently edit canonical sources.
 
 ## Approved V1 hypothesis
 

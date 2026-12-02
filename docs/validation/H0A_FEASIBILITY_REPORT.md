@@ -132,7 +132,7 @@ Not established: effective sandbox enforcement; all-path filesystem, process, ne
 
 Before H1a or any live H2/H3/H4/H5/H6/H7 work, obtain a scoped authorization packet covering the fixture and stage, approved host pseudonyms and ownership, allowed paths and repositories, account/plan and supported auth route without sharing secrets, intended commands, recipients, no-paid-call limit, time/resource bounds, stop and cleanup, evidence access, residual risks, and whether each action (dependency installation, login, inference, SSH, Slack app, service, PR) is separately allowed.
 
-The Owner must also decide whether the identified canonical infrastructure reference is publishable. If not, replacement raw bytes and a new manifest checkpoint are required; this repository must not silently edit or normalize the current baseline.
+The Owner has cleared the generic candidate-environment, organization, and project references for public disclosure. Remaining Owner confirmations concern only future fixture authorization, target rights, account/plan eligibility, Slack scope, and cost—not canonical-source publication. The repository must not silently edit or normalize the current baseline.
 
 ## 10. Recommended next actions
 

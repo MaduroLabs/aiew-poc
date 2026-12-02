@@ -1,0 +1,53 @@
+name: H1a validation
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: validate-h1a
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.2
+
+      - name: Enable pnpm
+        run: corepack enable
+
+      - name: Activate pinned pnpm
+        run: corepack prepare pnpm@12.16.1 --activate
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Verify canonical source integrity
+        run: pnpm run integrity
+
+      - name: Verify canonical knowledge is unchanged from main
+        run: git diff --exit-code origin/main...HEAD -- docs/knowledge
+
+      - name: Check authored whitespace
+        run: git diff --check origin/main...HEAD -- . ':(exclude)docs/knowledge/**'
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Build
+        run: pnpm run build
+
+      - name: Run deterministic H1a tests
+        run: pnpm test

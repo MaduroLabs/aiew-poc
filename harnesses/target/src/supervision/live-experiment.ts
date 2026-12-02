@@ -6,13 +6,22 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  captureProcessIdentity,
-  listFixtureSnapshots,
+  anonymizedHostIdentity,
   PsProcessObserver,
-  type IdentityMetadata,
   type ProcessIdentity,
+  type ProcessObservation,
 } from "../identity/process-identity.js";
-import { ProcessSupervisor, SafeProcessBoundary, type StopResult } from "./process-supervisor.js";
+import {
+  FixtureOwnershipRegistry,
+  type FixtureOwnership,
+  type FixtureRegistration,
+} from "./ownership.js";
+import {
+  NodeSignalSender,
+  ProcessSupervisor,
+  SafeProcessBoundary,
+  type StopResult,
+} from "./process-supervisor.js";
 
 interface ReadyRecord {
   readonly runId: string;
@@ -20,14 +29,22 @@ interface ReadyRecord {
   readonly ppid: number;
   readonly role: string;
 }
+
 interface ControllerRecord {
   readonly runId: string;
   readonly pid: number;
 }
 
+interface TerminationRecord {
+  readonly runId: string;
+  readonly pid: number;
+  readonly signal: "SIGTERM";
+  readonly exitMode: "graceful";
+}
+
 export interface LiveObservation {
   readonly name: string;
-  readonly result: "pass" | "inconclusive" | "fail";
+  readonly result: "pass" | "fail";
   readonly details: string;
   readonly identities: readonly ProcessIdentity[];
   readonly stop?: StopResult;
@@ -37,34 +54,74 @@ export interface LiveSuiteResult {
   readonly platform: string;
   readonly nodeVersion: string;
   readonly durationMs: number;
+  readonly passed: boolean;
   readonly observations: readonly LiveObservation[];
-  readonly remainingFixturePids: readonly number[];
   readonly cleanupVerified: boolean;
+  readonly cleanupState: "observed-empty" | "observed-present" | "unavailable";
+  readonly cleanupReason?: string;
 }
 
 const fixtureEntry = fileURLToPath(new URL("../fixtures/process-fixture.js", import.meta.url));
 const supervisorEntry = fileURLToPath(new URL("../fixtures/synthetic-supervisor.js", import.meta.url));
 const maxFixtureLifetimeMs = 9_000;
+const maxExperimentMs = 30_000;
+const maxSuiteMs = 5 * 60_000;
 
 function token(prefix: string): string {
   return `aiew-h2a-${prefix}-${randomUUID().replaceAll("-", "").slice(0, 16)}`;
 }
 
-function launch(entry: string, args: readonly string[], detached: boolean): ChildProcess {
-  return spawn(process.execPath, [entry, ...args], {
+function registration(
+  experimentId: string,
+  runId: string,
+  attempt: string,
+  generation: string,
+  fixtureArgument: string,
+  fixtureMode: string,
+): FixtureRegistration {
+  return {
+    registrationId: `${experimentId}:${runId}`,
+    experimentId,
+    executionAttemptId: attempt,
+    supervisorGeneration: generation,
+    fixtureRunId: runId,
+    fixtureToken: runId,
+    fixtureArgument,
+    fixtureMode,
+    anonymizedHostIdentity,
+    expectedHostIdentity: anonymizedHostIdentity,
+  };
+}
+
+function launchRegistered(
+  registry: FixtureOwnershipRegistry,
+  record: FixtureRegistration,
+  args: readonly string[],
+  detached: boolean,
+): ChildProcess {
+  if (!registry.get(record.registrationId)) {
+    registry.register(record);
+  }
+  const child = spawn(process.execPath, [record.fixtureArgument, ...args], {
     detached,
     stdio: ["ignore", "ignore", "ignore"],
   });
+  registry.attachHandle(record.registrationId, child);
+  return child;
 }
 
-async function waitForFile(path: string, deadline: number): Promise<string> {
-  while (Date.now() <= deadline) {
+function remaining(deadline: number): number {
+  return Math.max(0, deadline - Date.now());
+}
+
+async function waitForFile(path: string, deadline: number): Promise<void> {
+  while (remaining(deadline) > 0) {
     if (existsSync(path)) {
-      return readFileSync(path, "utf8");
+      return;
     }
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, Math.min(20, remaining(deadline))));
   }
-  throw new Error("READY_TIMEOUT");
+  throw new Error("EXPERIMENT_DEADLINE_OR_READY_TIMEOUT");
 }
 
 async function waitForExit(child: ChildProcess, deadline: number): Promise<boolean> {
@@ -72,224 +129,348 @@ async function waitForExit(child: ChildProcess, deadline: number): Promise<boole
     return true;
   }
   return new Promise((resolve) => {
-    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
     const finish = (value: boolean): void => {
-      if (!settled) {
-        settled = true;
-        resolve(value);
+      if (timer) {
+        clearTimeout(timer);
       }
+      child.removeListener("exit", onExit);
+      resolve(value);
     };
-    child.once("exit", () => finish(true));
-    const timer = setInterval(() => {
-      if (Date.now() > deadline) {
-        clearInterval(timer);
-        finish(false);
-      }
-    }, 20);
+    const onExit = (): void => finish(true);
+    child.once("exit", onExit);
+    timer = setTimeout(() => finish(false), Math.max(1, remaining(deadline)));
   });
 }
 
-function readReady(path: string): ReadyRecord {
+function readJson<T>(path: string): T {
   const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
   if (!parsed || typeof parsed !== "object") {
-    throw new Error("MALFORMED_READY");
+    throw new Error("MALFORMED_JSON_FIXTURE_RECORD");
   }
-  const record = parsed as Partial<ReadyRecord>;
+  return parsed as T;
+}
+
+function readReady(path: string): ReadyRecord {
+  const record = readJson<Partial<ReadyRecord>>(path);
   if (typeof record.runId !== "string" || !Number.isSafeInteger(record.pid) || !Number.isSafeInteger(record.ppid) || typeof record.role !== "string") {
-    throw new Error("MALFORMED_READY");
+    throw new Error("MALFORMED_READY_RECORD");
   }
   return record as ReadyRecord;
 }
 
-function identityFor(pid: number, metadata: IdentityMetadata): ProcessIdentity {
-  const identity = captureProcessIdentity(pid, metadata);
+function readTermination(path: string): TerminationRecord | undefined {
+  if (!existsSync(path)) {
+    return undefined;
+  }
+  const record = readJson<Partial<TerminationRecord>>(path);
+  if (typeof record.runId !== "string" || !Number.isSafeInteger(record.pid) || record.signal !== "SIGTERM" || record.exitMode !== "graceful") {
+    return undefined;
+  }
+  return record as TerminationRecord;
+}
+
+function identityFor(registry: FixtureOwnershipRegistry, registrationId: string): ProcessIdentity {
+  const identity = registry.identityFor(registrationId, new PsProcessObserver());
   if (!identity) {
-    throw new Error("OWNERSHIP_IDENTITY_UNAVAILABLE");
+    throw new Error("FIXTURE_IDENTITY_UNAVAILABLE_OR_UNTRUSTED");
   }
   return identity;
 }
 
-async function stopAsync(identities: readonly ProcessIdentity[]): Promise<StopResult> {
-  const supervisor = new ProcessSupervisor(new SafeProcessBoundary(new PsProcessObserver()));
+async function stopRegistered(registry: FixtureOwnershipRegistry, identities: readonly ProcessIdentity[], deadline: number): Promise<StopResult> {
+  const budget = remaining(deadline);
+  if (budget <= 0) {
+    return {
+      outcome: "unknown",
+      supervisorDriven: false,
+      signalAttempts: [],
+      gracefulObservations: [],
+      finalObservations: [],
+      reason: "EXPERIMENT_DEADLINE_EXPIRED_BEFORE_STOP",
+    };
+  }
+  const supervisor = new ProcessSupervisor(
+    new SafeProcessBoundary(new PsProcessObserver(), registry, new NodeSignalSender()),
+    { gracefulWaitMs: Math.min(600, budget), pollMs: 25, overallTimeoutMs: Math.min(5_000, budget) },
+  );
   return supervisor.requestStop(identities);
 }
 
-function metadata(attempt: string, generation: string, runId: string): IdentityMetadata {
-  return {
-    executionAttemptId: attempt,
-    supervisorGeneration: generation,
-    fixtureRunId: runId,
-    fixtureToken: runId,
-  };
+function observationState(observations: readonly ProcessObservation[]): string {
+  return observations.map((observation) => observation.state).join(",");
 }
 
-async function ordinaryExperiment(root: string, mode: "ordinary" | "graceful" | "uncooperative"): Promise<LiveObservation> {
+async function ordinaryExperiment(registry: FixtureOwnershipRegistry, root: string, mode: "ordinary" | "graceful" | "uncooperative", deadline: number): Promise<LiveObservation> {
   const runId = token(mode);
+  const terminationFile = join(root, `${mode}-termination.json`);
   const readyPath = join(root, `${mode}.json`);
-  const child = launch(fixtureEntry, ["--mode", mode, "--ready-file", readyPath, "--run-id", runId, "--self-expiry-ms", String(maxFixtureLifetimeMs)], true);
-  await waitForFile(readyPath, Date.now() + 3_000);
+  const record = registration(mode, runId, `attempt-${mode}`, "generation-1", fixtureEntry, mode);
+  const child = launchRegistered(registry, record, [
+    "--mode", mode, "--ready-file", readyPath, "--run-id", runId,
+    "--termination-file", terminationFile, "--self-expiry-ms", String(maxFixtureLifetimeMs),
+  ], true);
+  await waitForFile(readyPath, deadline);
   const ready = readReady(readyPath);
-  const identity = identityFor(ready.pid, metadata(`attempt-${mode}`, "generation-1", runId));
-  const running = new PsProcessObserver().observe(identity).state === "running";
-  const result = await stopAsync([identity]);
-  await waitForExit(child, Date.now() + 1_000);
+  if (ready.pid !== child.pid || ready.runId !== runId) {
+    throw new Error("READY_IDENTITY_MISMATCH");
+  }
+  const identity = identityFor(registry, record.registrationId);
+  const runningBeforeStop = new PsProcessObserver().observe(identity).state === "running";
+  const result = await stopRegistered(registry, [identity], deadline);
+  const exited = await waitForExit(child, deadline);
+  const termination = readTermination(terminationFile);
+  const gracefulAcknowledgement = mode === "graceful"
+    ? termination?.runId === runId && termination.pid === identity.pid
+    : true;
+  const hadExpectedEscalation = mode !== "uncooperative"
+    ? result.signalAttempts.some((attempt) => attempt.signal === "SIGTERM" && attempt.sent)
+      && !result.signalAttempts.some((attempt) => attempt.signal === "SIGKILL" && attempt.sent)
+    : result.gracefulObservations.some((observation) => observation.state === "running")
+      && result.signalAttempts.some((attempt) => attempt.signal === "SIGTERM" && attempt.sent)
+      && result.signalAttempts.some((attempt) => attempt.signal === "SIGKILL" && attempt.sent);
+  const finalState = observationState(result.finalObservations);
+  const passed = runningBeforeStop && exited && gracefulAcknowledgement && hadExpectedEscalation && result.outcome === "termination-verified";
   return {
     name: mode === "uncooperative" ? "uncooperative escalation" : `${mode} fixture`,
-    result: running && result.outcome === "termination-verified" ? "pass" : "fail",
-    details: mode === "uncooperative" ? "SIGTERM was followed by bounded SIGKILL and independent exit observation" : "readiness and owned-process stop observed",
+    result: passed ? "pass" : "fail",
+    details: `runningBeforeStop=${runningBeforeStop}; childExited=${exited}; gracefulAck=${mode === "graceful" ? gracefulAcknowledgement : "not-required"}; signalSequence=${result.signalAttempts.map((attempt) => `${attempt.signal}:${attempt.sent}`).join(",")}; final=${finalState}; outcome=${result.outcome}`,
     identities: [identity],
     stop: result,
   };
 }
 
-async function naturalExitExperiment(root: string): Promise<LiveObservation> {
+async function naturalExitExperiment(registry: FixtureOwnershipRegistry, root: string, deadline: number): Promise<LiveObservation> {
   const runId = token("natural-exit");
   const readyPath = join(root, "natural-exit.json");
-  const child = launch(fixtureEntry, ["--mode", "ordinary", "--ready-file", readyPath, "--run-id", runId, "--self-expiry-ms", "250"], true);
-  await waitForFile(readyPath, Date.now() + 3_000);
+  const record = registration("natural-exit", runId, "attempt-natural-exit", "generation-1", fixtureEntry, "ordinary");
+  const child = launchRegistered(registry, record, ["--mode", "ordinary", "--ready-file", readyPath, "--run-id", runId, "--self-expiry-ms", "250"], true);
+  await waitForFile(readyPath, deadline);
   const ready = readReady(readyPath);
-  const identity = identityFor(ready.pid, metadata("attempt-natural-exit", "generation-1", runId));
-  const exited = await waitForExit(child, Date.now() + 2_000);
-  const observation = new PsProcessObserver().observe(identity);
+  if (ready.pid !== child.pid || ready.runId !== runId) {
+    throw new Error("NATURAL_EXIT_READY_MISMATCH");
+  }
+  const identity = identityFor(registry, record.registrationId);
+  const exited = await waitForExit(child, deadline);
+  const final = new PsProcessObserver().observe(identity);
+  const passed = exited && final.state === "exited";
   return {
     name: "natural process exit",
-    result: exited && observation.state === "exited" ? "pass" : "fail",
-    details: "bounded self-expiry was distinguished from a supervisor signal and independently observed as exited",
+    result: passed ? "pass" : "fail",
+    details: `childExited=${exited}; supervisorSignals=0; final=${final.state}; reason=${final.reason ?? "none"}`,
     identities: [identity],
   };
 }
 
-async function treeExperiment(root: string): Promise<LiveObservation> {
+async function treeExperiment(registry: FixtureOwnershipRegistry, root: string, deadline: number): Promise<LiveObservation> {
   const parentRunId = token("tree-parent");
   const childRunId = token("tree-child");
   const grandchildRunId = token("tree-grandchild");
   const parentReady = join(root, "tree-parent.json");
   const childReady = join(root, "tree-child.json");
   const grandchildReady = join(root, "tree-grandchild.json");
-  const parent = launch(fixtureEntry, [
+  const parentRecord = registration("tree-parent", parentRunId, "attempt-tree", "generation-1", fixtureEntry, "tree-parent");
+  const childRecord = registration("tree-child", childRunId, "attempt-tree", "generation-1", fixtureEntry, "tree-child");
+  const grandchildRecord = registration("tree-grandchild", grandchildRunId, "attempt-tree", "generation-1", fixtureEntry, "tree-grandchild");
+  registry.register(childRecord);
+  registry.register(grandchildRecord);
+  const parent = launchRegistered(registry, parentRecord, [
     "--mode", "tree-parent", "--ready-file", parentReady, "--run-id", parentRunId,
     "--child-ready-file", childReady, "--grandchild-ready-file", grandchildReady,
     "--child-run-id", childRunId, "--grandchild-run-id", grandchildRunId,
     "--self-expiry-ms", String(maxFixtureLifetimeMs),
   ], true);
-  await waitForFile(parentReady, Date.now() + 3_000);
-  await waitForFile(childReady, Date.now() + 3_000);
-  await waitForFile(grandchildReady, Date.now() + 3_000);
-  const parentRecord = readReady(parentReady);
-  const childRecord = readReady(childReady);
-  const grandchildRecord = readReady(grandchildReady);
+  await waitForFile(parentReady, deadline);
+  await waitForFile(childReady, deadline);
+  await waitForFile(grandchildReady, deadline);
+  const parentReadyRecord = readReady(parentReady);
+  const childReadyRecord = readReady(childReady);
+  const grandchildReadyRecord = readReady(grandchildReady);
+  registry.attachPid(childRecord.registrationId, childReadyRecord.pid);
+  registry.attachPid(grandchildRecord.registrationId, grandchildReadyRecord.pid);
   const identities = [
-    identityFor(parentRecord.pid, metadata("attempt-tree", "generation-1", parentRunId)),
-    identityFor(childRecord.pid, metadata("attempt-tree", "generation-1", childRunId)),
-    identityFor(grandchildRecord.pid, metadata("attempt-tree", "generation-1", grandchildRunId)),
+    identityFor(registry, parentRecord.registrationId),
+    identityFor(registry, childRecord.registrationId),
+    identityFor(registry, grandchildRecord.registrationId),
   ];
+  const relationships = childReadyRecord.ppid === parentReadyRecord.pid && grandchildReadyRecord.ppid === childReadyRecord.pid;
   const sameGroup = identities.every((identity) => identity.processGroupId === identities[0]?.processGroupId);
-  const result = await stopAsync(identities);
-  await waitForExit(parent, Date.now() + 1_000);
+  const result = await stopRegistered(registry, identities, deadline);
+  const parentExited = await waitForExit(parent, deadline);
+  const passed = relationships && sameGroup && parentExited && result.outcome === "termination-verified";
   return {
     name: "ordinary process tree",
-    result: sameGroup && result.outcome === "termination-verified" ? "pass" : "inconclusive",
-    details: sameGroup ? "parent, child and grandchild shared the observed process group and were stopped by exact identities" : "descendants were observed, but process-group continuity was not established",
+    result: passed ? "pass" : "fail",
+    details: `parentChildGrandchild=${relationships}; sameProcessGroup=${sameGroup}; parentExited=${parentExited}; signalCount=${result.signalAttempts.filter((attempt) => attempt.sent).length}; outcome=${result.outcome}`,
     identities,
     stop: result,
   };
 }
 
-async function escapedExperiment(root: string): Promise<LiveObservation> {
+async function escapedExperiment(registry: FixtureOwnershipRegistry, root: string, deadline: number): Promise<LiveObservation> {
   const parentRunId = token("escaped-parent");
   const escapedRunId = token("escaped-child");
   const parentReady = join(root, "escaped-parent.json");
   const escapedReady = join(root, "escaped-child.json");
-  const parent = launch(fixtureEntry, [
+  const parentRecord = registration("escaped-parent", parentRunId, "attempt-escaped", "generation-1", fixtureEntry, "escaped-parent");
+  const escapedRecord = registration("escaped-child", escapedRunId, "attempt-escaped", "generation-1", fixtureEntry, "escaped-child");
+  registry.register(escapedRecord);
+  const parent = launchRegistered(registry, parentRecord, [
     "--mode", "escaped-parent", "--ready-file", parentReady, "--run-id", parentRunId,
     "--escaped-ready-file", escapedReady, "--escaped-run-id", escapedRunId,
     "--self-expiry-ms", String(maxFixtureLifetimeMs),
   ], true);
-  await waitForFile(parentReady, Date.now() + 3_000);
-  await waitForFile(escapedReady, Date.now() + 3_000);
-  const parentRecord = readReady(parentReady);
-  const escapedRecord = readReady(escapedReady);
-  const identities = [
-    identityFor(parentRecord.pid, metadata("attempt-escaped", "generation-1", parentRunId)),
-    identityFor(escapedRecord.pid, metadata("attempt-escaped", "generation-1", escapedRunId)),
-  ];
+  await waitForFile(parentReady, deadline);
+  await waitForFile(escapedReady, deadline);
+  const parentReadyRecord = readReady(parentReady);
+  const escapedReadyRecord = readReady(escapedReady);
+  registry.attachPid(escapedRecord.registrationId, escapedReadyRecord.pid);
+  const identities = [identityFor(registry, parentRecord.registrationId), identityFor(registry, escapedRecord.registrationId)];
   const escapedProcessGroup = identities[0]?.processGroupId !== identities[1]?.processGroupId;
-  const result = await stopAsync(identities);
-  await waitForExit(parent, Date.now() + 1_000);
+  const parentRelationship = escapedReadyRecord.ppid === parentReadyRecord.pid;
+  const result = await stopRegistered(registry, identities, deadline);
+  const parentExited = await waitForExit(parent, deadline);
+  const passed = escapedProcessGroup && parentRelationship && parentExited && result.outcome === "termination-verified";
   return {
     name: "escaped descendant",
-    result: escapedProcessGroup && result.outcome === "termination-verified" ? "pass" : "inconclusive",
-    details: escapedProcessGroup ? "detached descendant left the original process group; exact per-process identity was required for cleanup" : "detached descendant behavior was not distinguishable on this host",
+    result: passed ? "pass" : "fail",
+    details: `escapedDifferentProcessGroup=${escapedProcessGroup}; parentRelationship=${parentRelationship}; parentExited=${parentExited}; outcome=${result.outcome}`,
     identities,
     stop: result,
   };
 }
 
-async function supervisorFailureExperiment(root: string): Promise<LiveObservation> {
-  const runId = token("replacement");
+async function supervisorFailureExperiment(registry: FixtureOwnershipRegistry, root: string, deadline: number): Promise<LiveObservation> {
+  const controllerRunId = token("controller");
+  const fixtureRunId = token("replacement");
   const recordPath = join(root, "replacement.json");
-  const controller = launch(supervisorEntry, [
-    "--fixture-entry", fixtureEntry, "--record-file", recordPath, "--run-id", runId,
+  const fixtureReadyPath = `${recordPath}.fixture-ready`;
+  const controllerRecord = registration("replacement-controller", controllerRunId, "attempt-replacement", "generation-2", supervisorEntry, "synthetic-supervisor");
+  const fixtureRecord = registration("replacement-fixture", fixtureRunId, "attempt-replacement", "generation-2", fixtureEntry, "replacement-fixture");
+  registry.register(fixtureRecord);
+  const controller = launchRegistered(registry, controllerRecord, [
+    "--mode", "synthetic-supervisor", "--run-id", controllerRunId,
+    "--fixture-entry", fixtureEntry, "--record-file", recordPath, "--fixture-run-id", fixtureRunId,
     "--self-expiry-ms", String(maxFixtureLifetimeMs),
   ], false);
-  await waitForFile(recordPath, Date.now() + 3_000);
-  const record = JSON.parse(readFileSync(recordPath, "utf8")) as ControllerRecord;
-  const controllerExited = await waitForExit(controller, Date.now() + 2_000);
-  const identity = identityFor(record.pid, metadata("attempt-replacement", "generation-2", runId));
+  await waitForFile(recordPath, deadline);
+  await waitForFile(fixtureReadyPath, deadline);
+  const record = readJson<Partial<ControllerRecord>>(recordPath);
+  if (record.runId !== fixtureRunId || !Number.isSafeInteger(record.pid)) {
+    throw new Error("MALFORMED_CONTROLLER_RECORD");
+  }
+  registry.attachPid(fixtureRecord.registrationId, record.pid as number);
+  const controllerExited = await waitForExit(controller, deadline);
+  const identity = identityFor(registry, fixtureRecord.registrationId);
   const remainedAfterControllerExit = new PsProcessObserver().observe(identity).state === "running";
-  const result = await stopAsync([identity]);
+  const result = await stopRegistered(registry, [identity], deadline);
+  const passed = controllerExited && remainedAfterControllerExit && result.outcome === "termination-verified";
   return {
     name: "synthetic supervisor failure",
-    result: controllerExited && remainedAfterControllerExit && result.outcome === "termination-verified" ? "pass" : "fail",
-    details: "replacement observation identified a fixture after its disposable supervisor exited; cleanup used the captured identity",
+    result: passed ? "pass" : "fail",
+    details: `controllerExited=${controllerExited}; fixtureRunningAfterControllerExit=${remainedAfterControllerExit}; outcome=${result.outcome}`,
     identities: [identity],
     stop: result,
   };
 }
 
+interface CleanupResult {
+  readonly verified: boolean;
+  readonly state: "observed-empty" | "observed-present" | "unavailable";
+  readonly reason?: string;
+}
+
+export async function cleanupRegistry(registry: FixtureOwnershipRegistry, deadline: number): Promise<CleanupResult> {
+  const initial = registry.enumerate();
+  if (initial.state === "unavailable") {
+    return { verified: false, state: "unavailable", reason: initial.reason };
+  }
+  if (initial.state === "observed-present") {
+    const observer = new PsProcessObserver();
+    const identities: ProcessIdentity[] = [];
+    for (const snapshot of initial.processes) {
+      const record = registry.matchSnapshot(snapshot);
+      if (!record) {
+        return { verified: false, state: "observed-present", reason: "UNREGISTERED_PROCESS_OBSERVED" };
+      }
+      const identity = record.identity ?? registry.identityFor(record.registrationId, observer);
+      if (!identity) {
+        return { verified: false, state: "observed-present", reason: "OWNED_PROCESS_IDENTITY_UNAVAILABLE" };
+      }
+      identities.push(identity);
+    }
+    const result = await stopRegistered(registry, identities, deadline);
+    if (result.outcome !== "termination-verified" || remaining(deadline) <= 0) {
+      return { verified: false, state: "observed-present", reason: result.reason ?? "TERMINATION_UNVERIFIED" };
+    }
+  }
+  const final = registry.enumerate();
+  if (final.state === "unavailable") {
+    return { verified: false, state: "unavailable", reason: final.reason };
+  }
+  if (final.state === "observed-present") {
+    return { verified: false, state: "observed-present", reason: "FIXTURE_SURVIVOR_AFTER_CLEANUP" };
+  }
+  return { verified: true, state: "observed-empty" };
+}
+
 export async function runLiveExperimentSuite(): Promise<LiveSuiteResult> {
   const startedAt = Date.now();
+  const suiteDeadline = startedAt + maxSuiteMs;
   const root = mkdtempSync(join(tmpdir(), "aiew-h2a-"));
+  const registry = new FixtureOwnershipRegistry();
   const observations: LiveObservation[] = [];
-  const knownTokens: string[] = [];
+  let cleanup: CleanupResult = { verified: false, state: "unavailable", reason: "NOT_RUN" };
+  let stopLaunching = false;
+  const experiments: readonly [string, (deadline: number) => Promise<LiveObservation>][] = [
+    ["natural-exit", (deadline) => naturalExitExperiment(registry, root, deadline)],
+    ["ordinary", (deadline) => ordinaryExperiment(registry, root, "ordinary", deadline)],
+    ["graceful", (deadline) => ordinaryExperiment(registry, root, "graceful", deadline)],
+    ["uncooperative", (deadline) => ordinaryExperiment(registry, root, "uncooperative", deadline)],
+    ["tree", (deadline) => treeExperiment(registry, root, deadline)],
+    ["escaped", (deadline) => escapedExperiment(registry, root, deadline)],
+    ["supervisor-failure", (deadline) => supervisorFailureExperiment(registry, root, deadline)],
+  ];
   try {
-    const naturalExit = await naturalExitExperiment(root);
-    observations.push(naturalExit);
-    knownTokens.push(...naturalExit.identities.map((identity) => identity.fixtureToken));
-    for (const mode of ["ordinary", "graceful", "uncooperative"] as const) {
-      const observation = await ordinaryExperiment(root, mode);
-      observations.push(observation);
-      knownTokens.push(...observation.identities.map((identity) => identity.fixtureToken));
-    }
-    const tree = await treeExperiment(root);
-    observations.push(tree);
-    knownTokens.push(...tree.identities.map((identity) => identity.fixtureToken));
-    const escaped = await escapedExperiment(root);
-    observations.push(escaped);
-    knownTokens.push(...escaped.identities.map((identity) => identity.fixtureToken));
-    const replacement = await supervisorFailureExperiment(root);
-    observations.push(replacement);
-    knownTokens.push(...replacement.identities.map((identity) => identity.fixtureToken));
-  } finally {
-    const remaining = knownTokens.flatMap((fixtureToken) => listFixtureSnapshots(fixtureToken).map((snapshot) => snapshot.pid));
-    if (remaining.length > 0) {
-      const identities = observations.flatMap((observation) => observation.identities).filter((identity) => remaining.includes(identity.pid));
-      if (identities.length > 0) {
-        await stopAsync(identities);
+    for (const [name, experiment] of experiments) {
+      if (stopLaunching || remaining(suiteDeadline) <= 0) {
+        break;
+      }
+      const experimentDeadline = Math.min(suiteDeadline, Date.now() + maxExperimentMs);
+      try {
+        const observation = await experiment(experimentDeadline);
+        observations.push(observation);
+      } catch (error) {
+        observations.push({
+          name,
+          result: "fail",
+          details: `exception=${error instanceof Error ? error.message : "UNKNOWN_EXPERIMENT_ERROR"}`,
+          identities: registry.activeIdentities(),
+        });
+      }
+      cleanup = await cleanupRegistry(registry, Math.min(suiteDeadline, Date.now() + maxExperimentMs));
+      if (!cleanup.verified) {
+        stopLaunching = true;
+        break;
       }
     }
+  } finally {
+    if (!cleanup.verified && remaining(suiteDeadline) > 0) {
+      cleanup = await cleanupRegistry(registry, suiteDeadline);
+    }
   }
-  const remainingFixturePids = [...new Set(knownTokens.flatMap((fixtureToken) => listFixtureSnapshots(fixtureToken).map((snapshot) => snapshot.pid)))];
-  const cleanupVerified = remainingFixturePids.length === 0;
-  if (cleanupVerified) {
+  if (cleanup.verified) {
     rmSync(root, { recursive: true, force: true });
   }
+  const passed = cleanup.verified && observations.length === experiments.length && observations.every((observation) => observation.result === "pass");
   return {
     platform: process.platform,
     nodeVersion: process.version,
     durationMs: Date.now() - startedAt,
+    passed,
     observations,
-    remainingFixturePids,
-    cleanupVerified,
+    cleanupVerified: cleanup.verified,
+    cleanupState: cleanup.state,
+    ...(cleanup.reason === undefined ? {} : { cleanupReason: cleanup.reason }),
   };
 }

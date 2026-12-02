@@ -7,6 +7,8 @@ export interface ProcessIdentity {
   readonly supervisorGeneration: string;
   readonly fixtureRunId: string;
   readonly fixtureToken: string;
+  readonly fixtureArgument: string;
+  readonly fixtureMode: string;
   readonly pid: number;
   readonly processGroupId: number;
   readonly observedStartIdentity: string;
@@ -34,6 +36,11 @@ export interface ProcessObserver {
   observe(identity: ProcessIdentity): ProcessObservation;
 }
 
+export type ProcessEnumeration =
+  | { readonly state: "observed-empty"; readonly snapshots: readonly ProcessSnapshot[] }
+  | { readonly state: "observed-present"; readonly snapshots: readonly ProcessSnapshot[] }
+  | { readonly state: "unavailable"; readonly reason: string };
+
 const hostDigest = createHash("sha256").update(os.hostname()).digest("hex").slice(0, 12);
 export const anonymizedHostIdentity = `host-${hostDigest}`;
 
@@ -54,7 +61,9 @@ function parseSnapshot(line: string): ProcessSnapshot | undefined {
   const pid = Number(pidText);
   const parentPid = Number(parentPidText);
   const processGroupId = Number(processGroupIdText);
-  if (![pid, parentPid, processGroupId].every((value) => Number.isSafeInteger(value) && value > 0)) {
+  if (!Number.isSafeInteger(pid) || pid <= 0
+    || !Number.isSafeInteger(parentPid) || parentPid < 0
+    || !Number.isSafeInteger(processGroupId) || processGroupId <= 0) {
     return undefined;
   }
   return {
@@ -67,6 +76,61 @@ function parseSnapshot(line: string): ProcessSnapshot | undefined {
   };
 }
 
+function tokenizeCommand(command: string): readonly string[] | undefined {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | undefined;
+  let escaped = false;
+  for (const character of command.trim()) {
+    if (escaped) {
+      current += character;
+      escaped = false;
+    } else if (character === "\\" && quote !== "'") {
+      escaped = true;
+    } else if (quote !== undefined) {
+      if (character === quote) {
+        quote = undefined;
+      } else {
+        current += character;
+      }
+    } else if (character === "'" || character === '"') {
+      quote = character;
+    } else if (/\s/.test(character)) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = "";
+      }
+    } else {
+      current += character;
+    }
+  }
+  if (escaped || quote !== undefined) {
+    return undefined;
+  }
+  if (current.length > 0) {
+    tokens.push(current);
+  }
+  return tokens;
+}
+
+function flagValue(tokens: readonly string[], flag: string, start: number): string | undefined {
+  const index = tokens.indexOf(flag, start);
+  return index >= 0 ? tokens[index + 1] : undefined;
+}
+
+export function exactFixtureCommand(command: string, metadata: IdentityMetadata): boolean {
+  const tokens = tokenizeCommand(command);
+  if (!tokens || !metadata.fixtureArgument || !metadata.fixtureMode || !metadata.fixtureRunId || metadata.fixtureToken !== metadata.fixtureRunId) {
+    return false;
+  }
+  const fixtureIndex = tokens.indexOf(metadata.fixtureArgument);
+  if (fixtureIndex < 0) {
+    return false;
+  }
+  return flagValue(tokens, "--mode", fixtureIndex + 1) === metadata.fixtureMode
+    && flagValue(tokens, "--run-id", fixtureIndex + 1) === metadata.fixtureRunId;
+}
+
 interface PsResult {
   readonly output?: string;
   readonly unavailable: boolean;
@@ -74,19 +138,19 @@ interface PsResult {
 
 function ps(args: readonly string[]): PsResult {
   try {
-    return { output: execFileSync("/bin/ps", [...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }), unavailable: false };
+    return { output: execFileSync("/bin/ps", [...args], { encoding: "utf8", timeout: 500, maxBuffer: 1_000_000, stdio: ["ignore", "pipe", "ignore"] }), unavailable: false };
   } catch (error) {
     const status = typeof error === "object" && error !== null && "status" in error && typeof error.status === "number" ? error.status : undefined;
     return status === 1 ? { output: "", unavailable: false } : { unavailable: true };
   }
 }
 
-interface SnapshotRead {
+export interface SnapshotRead {
   readonly kind: "present" | "absent" | "unavailable";
   readonly snapshot?: ProcessSnapshot;
 }
 
-function readSnapshotResult(pid: number): SnapshotRead {
+export function readSnapshotResult(pid: number): SnapshotRead {
   if (!Number.isSafeInteger(pid) || pid <= 0) {
     return { kind: "unavailable" };
   }
@@ -106,18 +170,23 @@ export function readProcessSnapshot(pid: number): ProcessSnapshot | undefined {
   return readSnapshotResult(pid).snapshot;
 }
 
-export function listFixtureSnapshots(fixtureToken: string): readonly ProcessSnapshot[] {
-  if (!fixtureToken) {
-    return [];
-  }
+export function enumerateProcessSnapshots(): ProcessEnumeration {
   const result = ps(["-axo", "pid=,ppid=,pgid=,lstart=,stat=,command="]);
-  if (!result.output) {
-    return [];
+  if (result.unavailable || result.output === undefined) {
+    return { state: "unavailable", reason: "PROCESS_ENUMERATION_UNAVAILABLE" };
   }
-  return result.output
-    .split("\n")
-    .map((line) => parseSnapshot(line))
-    .filter((snapshot): snapshot is ProcessSnapshot => snapshot !== undefined && snapshot.command.includes(fixtureToken));
+  const lines = result.output.split("\n").map((line) => line.trimEnd()).filter((line) => line.trim().length > 0);
+  const snapshots: ProcessSnapshot[] = [];
+  for (const line of lines) {
+    const snapshot = parseSnapshot(line);
+    if (!snapshot) {
+      return { state: "unavailable", reason: "MALFORMED_PROCESS_ROW" };
+    }
+    snapshots.push(snapshot);
+  }
+  return snapshots.length === 0
+    ? { state: "observed-empty", snapshots }
+    : { state: "observed-present", snapshots };
 }
 
 export interface IdentityMetadata {
@@ -125,11 +194,14 @@ export interface IdentityMetadata {
   readonly supervisorGeneration: string;
   readonly fixtureRunId: string;
   readonly fixtureToken: string;
+  readonly fixtureArgument: string;
+  readonly fixtureMode: string;
+  readonly anonymizedHostIdentity: string;
 }
 
 export function captureProcessIdentity(pid: number, metadata: IdentityMetadata): ProcessIdentity | undefined {
   const snapshot = readProcessSnapshot(pid);
-  if (!snapshot || !snapshot.command.includes(metadata.fixtureToken) || !snapshot.observedStartIdentity) {
+  if (!snapshot || !snapshot.observedStartIdentity || !exactFixtureCommand(snapshot.command, metadata) || metadata.anonymizedHostIdentity !== anonymizedHostIdentity) {
     return undefined;
   }
   return {
@@ -143,6 +215,9 @@ export function captureProcessIdentity(pid: number, metadata: IdentityMetadata):
 
 export class PsProcessObserver implements ProcessObserver {
   public observe(identity: ProcessIdentity): ProcessObservation {
+    if (identity.anonymizedHostIdentity !== anonymizedHostIdentity) {
+      return { state: "unknown", identity, reason: "HOST_IDENTITY_MISMATCH" };
+    }
     const read = readSnapshotResult(identity.pid);
     if (read.kind === "unavailable") {
       return { state: "unknown", identity, reason: "PROCESS_OBSERVATION_UNAVAILABLE" };
@@ -157,7 +232,7 @@ export class PsProcessObserver implements ProcessObserver {
     if (identityMatches && snapshot.state.startsWith("Z")) {
       return { state: "exited", identity, reason: "PROCESS_ZOMBIE" };
     }
-    const matches = identityMatches && snapshot.command.includes(identity.fixtureToken);
+    const matches = identityMatches && exactFixtureCommand(snapshot.command, identity);
     if (!matches) {
       return {
         state: "unknown",

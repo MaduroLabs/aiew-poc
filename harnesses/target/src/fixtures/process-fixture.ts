@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 
 interface Arguments {
   readonly mode: string;
   readonly readyFile: string;
   readonly runId: string;
   readonly selfExpiryMs: number;
+  readonly terminationFile?: string;
   readonly childReadyFile?: string;
   readonly grandchildReadyFile?: string;
   readonly childRunId?: string;
@@ -38,6 +39,7 @@ function parseArgs(): Arguments {
   const grandchildRunId = value(args, "--grandchild-run-id");
   const escapedReadyFile = value(args, "--escaped-ready-file");
   const escapedRunId = value(args, "--escaped-run-id");
+  const terminationFile = value(args, "--termination-file");
   const optional = {
     ...(childReadyFile === undefined ? {} : { childReadyFile }),
     ...(grandchildReadyFile === undefined ? {} : { grandchildReadyFile }),
@@ -45,6 +47,7 @@ function parseArgs(): Arguments {
     ...(grandchildRunId === undefined ? {} : { grandchildRunId }),
     ...(escapedReadyFile === undefined ? {} : { escapedReadyFile }),
     ...(escapedRunId === undefined ? {} : { escapedRunId }),
+    ...(terminationFile === undefined ? {} : { terminationFile }),
   };
   return {
     mode,
@@ -68,10 +71,11 @@ function spawnChild(argumentsForChild: readonly string[], detached: boolean): vo
 const parsed = parseArgs();
 writeFileSync(parsed.readyFile, JSON.stringify({ runId: parsed.runId, pid: process.pid, ppid: process.ppid, role: parsed.mode }));
 
-let terminatedBySupervisor = false;
 if (parsed.mode === "graceful" || parsed.mode === "tree-parent" || parsed.mode === "tree-child" || parsed.mode === "escaped-parent") {
   process.once("SIGTERM", () => {
-    terminatedBySupervisor = true;
+    if (parsed.mode === "graceful" && parsed.terminationFile) {
+      writeFileSync(parsed.terminationFile, JSON.stringify({ runId: parsed.runId, pid: process.pid, signal: "SIGTERM", exitMode: "graceful" }));
+    }
     process.exit(0);
   });
 }
@@ -103,7 +107,5 @@ if (parsed.mode === "escaped-parent" && parsed.escapedReadyFile && parsed.escape
 }
 
 setTimeout(() => {
-  if (!terminatedBySupervisor && existsSync(parsed.readyFile)) {
-    process.exit(0);
-  }
+  process.exit(0);
 }, parsed.selfExpiryMs);

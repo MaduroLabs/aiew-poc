@@ -5,8 +5,10 @@ console.log(JSON.stringify({
   platform: result.platform,
   nodeVersion: result.nodeVersion,
   durationMs: result.durationMs,
+  passed: result.passed,
   cleanupVerified: result.cleanupVerified,
-  remainingFixturePids: result.remainingFixturePids,
+  cleanupState: result.cleanupState,
+  cleanupReason: result.cleanupReason,
   observations: result.observations.map((observation) => ({
     name: observation.name,
     result: observation.result,
@@ -16,6 +18,6 @@ console.log(JSON.stringify({
   })),
 }, null, 2));
 
-if (!result.cleanupVerified || result.observations.some((observation) => observation.result === "fail")) {
+if (!result.passed) {
   process.exitCode = 1;
 }

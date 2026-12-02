@@ -1,3 +1,3 @@
 # Fixtures
 
-Reserved for small, disposable, synthetic project fixtures used by authorized validation stages. No fixtures or production code are implemented in H0a.
+Contains small, disposable, synthetic fixtures used by authorized validation stages. H2a process fixtures self-expire and are launched only inside dedicated temporary directories; no production code, credentials or unrelated project data belong here.

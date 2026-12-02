@@ -70,6 +70,8 @@ Final command results:
 | `pnpm run check:whitespace` | 0 | Authored diff whitespace check passes; canonical knowledge is excluded by policy |
 | `git diff --exit-code origin/main...HEAD -- docs/knowledge` | 0 | No canonical knowledge changes |
 
+Remote CI status at finalization: no GitHub Actions run was reported for correction head `ee5101f`; the prior `validate-h1a` success was for the preceding head `3aa06b1` and is not claimed for this head.
+
 The second review correction run added focused regression coverage for hierarchical reservations, explicit grant holders/callers, mutable-reference snapshots, exact eligibility, malformed settlement inputs, and revoked-grant cloning. The final command results above are the authoritative H1a results.
 
 All 60 deterministic cases passed:

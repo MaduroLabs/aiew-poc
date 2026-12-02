@@ -177,6 +177,10 @@ test("pre-registered ownership survives readiness timeout and identity-capture e
   });
   assert.equal(registry.get("timeout:run-timeout")?.pid, undefined);
   assert.equal(registry.all().length, 1);
+  assert.deepEqual(registry.enumerate(), {
+    state: "unavailable",
+    reason: "REGISTERED_FIXTURE_PID_UNAVAILABLE",
+  });
 });
 
 test("unavailable and malformed process enumeration remain explicit", () => {
@@ -218,6 +222,7 @@ test("cleanup refuses unavailable enumeration and unbound active ownership", asy
     anonymizedHostIdentity,
     expectedHostIdentity: anonymizedHostIdentity,
   });
+  active.attachPid("active:fixture-token-test", baseIdentity.pid);
   assert.deepEqual(await cleanupRegistry(active, Date.now() + 100), {
     verified: false,
     state: "observed-present",

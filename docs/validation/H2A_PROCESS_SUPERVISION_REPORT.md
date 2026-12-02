@@ -26,11 +26,11 @@ No canonical knowledge file was normalized, regenerated, redacted or rewritten.
 The disposable implementation is under `harnesses/target/`:
 
 - `identity/process-identity.ts` captures `pid`, `ppid`, process-group ID, a platform-specific process-start observation (`ps lstart` on macOS and `ps etimes` on Linux), exact fixture argument/mode/run token, execution attempt, supervisor generation, fixture run and anonymized host identity. Process-table enumeration has explicit `observed-empty`, `observed-present` and `unavailable` outcomes; malformed rows are unavailable, not empty.
-- `supervision/ownership.ts` registers every expected fixture before spawn, attaches child handles/PIDs immediately, requires current-host and exact-argument identity membership, and refuses cleanup when an active process cannot be bound to a trusted registration.
+- `supervision/ownership.ts` registers every expected fixture before spawn, attaches child handles/PIDs immediately, requires current-host and exact-argument identity membership, and refuses cleanup when an active process cannot be bound to a trusted registration. A registered fixture whose PID was not captured is reported as unavailable rather than allowing an observed-empty cleanup result.
 - `supervision/process-supervisor.ts` separates `Running`, `Exited`, `Unknown`, stop request, signal issuance and independently verified termination. It revalidates ownership immediately before each signal, escalates only from a still-running verified identity, makes duplicate stop requests idempotent, rejects conflicting identity sets and applies an overall deadline.
 - `fixtures/process-fixture.ts` provides ordinary, graceful, uncooperative, parent/child/grandchild, detached-descendant and self-expiring fixtures.
 - `fixtures/synthetic-supervisor.ts` starts one fixture and exits unexpectedly, allowing a replacement observer to inventory the remaining fixture.
-- `supervision/live-experiment.ts` pre-registers parent, child, grandchild, escaped and synthetic-controller ownership before launch; runs per-experiment and suite deadlines; checkpoints cleanup before every next launch; records actual signal/exit observations; and removes only its own temporary directory after final `observed-empty` verification.
+- `supervision/live-experiment.ts` pre-registers parent, child, grandchild, escaped and synthetic-controller ownership before launch; runs per-experiment and suite deadlines; checkpoints cleanup before every next launch; records actual signal/exit observations; and removes only its own temporary directory after final `observed-empty` verification. The live registry uses bounded per-PID observation for known registrations; missing PID ownership remains unavailable and stops further launches.
 - `test/supervision.test.ts` provides 14 deterministic tests through the actual `SafeProcessBoundary` with injected observation/signaling: registration/readiness failures, unavailable/malformed enumeration, exact token separation, host mismatch, graceful and forced termination, failed escalation, cleanup refusal, deadline bounds and conflicting stop requests.
 
 The implementation uses only Node.js built-ins. No package or lockfile dependency was added. The CI job remains named `validate-h1a`.
@@ -60,13 +60,13 @@ The macOS `lstart` and Linux `etimes` observations are coarse. Neither is claime
 | `pnpm run build` | 0 | Disposable build passed |
 | `pnpm test` | 0 | Existing H1a suite: 60 passed, 0 failed, 0 skipped, 0 cancelled |
 | `pnpm run test:h2a` | 0 | H2a deterministic suite: 14 passed, 0 failed, 0 skipped, 0 cancelled |
-| `pnpm run test:h2a:smoke` | 0 | Seven required live observations passed; suite `passed=true`; cleanup state `observed-empty` and verified |
+| `pnpm run test:h2a:smoke` | 0 | Seven required live observations passed; suite `passed=true`; cleanup state `observed-empty` and verified; latest local run completed in 1.46 seconds |
 | `git diff --check -- . ':(exclude)docs/knowledge/**'` | 0 | No whitespace errors |
 | `git diff --exit-code origin/main...HEAD -- docs/knowledge` | 0 | Canonical knowledge unchanged |
 
-The final local live smoke output reported Darwin, Node v22.23.2, `passed=true`, cleanup state `observed-empty` and a 1.8-second suite duration. The public report intentionally omits raw PIDs, command lines, private paths and hostnames.
+The final local live smoke output reported Darwin, Node v22.23.2, `passed=true`, cleanup state `observed-empty` and a 1.46-second suite duration. The public report intentionally omits raw PIDs, command lines, private paths and hostnames.
 
-The first hosted Linux correction run failed closed with `MALFORMED_PROCESS_ROW` before launching a second fixture; no unsafe signal or cleanup success was produced. The observation adapter was then changed to the explicit Linux `etimes` process-table format. The hosted correction run is the required CI check for this head and is reported in the PR status, separately from macOS evidence.
+The first hosted Linux correction run failed closed with `MALFORMED_PROCESS_ROW` before launching a second fixture; no unsafe signal or cleanup success was produced. The observation adapter was then changed to the explicit Linux `etimes` process-table format, and live cleanup was narrowed to bounded per-PID observation for registered fixtures so unrelated process-table rows cannot affect a fixture cleanup decision. The hosted correction run for the resulting head is the required CI check and is reported in the PR status, separately from macOS evidence.
 
 ## 6. Live process observations
 
@@ -92,7 +92,7 @@ The 14 tests cover:
 3. Unregistered, malformed and mismatched-host identities cannot signal.
 4. Empty or malformed registration fields are rejected.
 5. Exact fixture arguments distinguish a parent token from a descendant token.
-6. Pre-registered ownership survives readiness timeout and identity-capture failure.
+6. Pre-registered ownership survives readiness timeout and identity-capture failure; missing launched-fixture PID evidence produces `unavailable` cleanup rather than observed-empty.
 7. Unavailable, malformed and empty enumeration states remain distinct.
 8. Cleanup refuses unavailable enumeration and unbound active ownership.
 9. A process exiting before stop is independently observed.

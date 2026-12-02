@@ -3,7 +3,7 @@ import type { ChildProcess } from "node:child_process";
 import {
   anonymizedHostIdentity,
   captureProcessIdentity,
-  enumerateProcessSnapshots,
+  enumerateProcessSnapshotsForPids,
   exactFixtureCommand,
   type IdentityMetadata,
   type ProcessIdentity,
@@ -71,7 +71,7 @@ export function validRegistration(registration: FixtureRegistration): boolean {
 export class FixtureOwnershipRegistry {
   private readonly records = new Map<string, FixtureOwnership>();
 
-  public constructor(private readonly enumerateProcesses: () => ProcessEnumeration = enumerateProcessSnapshots) {}
+  public constructor(private readonly enumerateProcesses?: () => ProcessEnumeration) {}
 
   public register(registration: FixtureRegistration): FixtureOwnership {
     if (!validRegistration(registration) || this.records.has(registration.registrationId)) {
@@ -147,7 +147,15 @@ export class FixtureOwnershipRegistry {
   }
 
   public enumerate(): EnumerationResult {
-    const result = this.enumerateProcesses();
+    // A registered fixture without an observed PID may have been launched but
+    // failed before readiness or identity capture. Treat that state as
+    // unavailable rather than observed-empty so cleanup cannot certify that a
+    // fixture was absent merely because its PID was not captured.
+    if (this.all().some((record) => record.pid === undefined)) {
+      return { state: "unavailable", reason: "REGISTERED_FIXTURE_PID_UNAVAILABLE" };
+    }
+    const result = this.enumerateProcesses?.()
+      ?? enumerateProcessSnapshotsForPids(this.all().flatMap((record) => record.pid === undefined ? [] : [record.pid]));
     if (result.state === "unavailable") {
       return result;
     }

@@ -199,6 +199,22 @@ export function enumerateProcessSnapshots(): ProcessEnumeration {
     : { state: "observed-present", snapshots };
 }
 
+export function enumerateProcessSnapshotsForPids(pids: readonly number[]): ProcessEnumeration {
+  const snapshots: ProcessSnapshot[] = [];
+  for (const pid of pids) {
+    const result = readSnapshotResult(pid);
+    if (result.kind === "unavailable") {
+      return { state: "unavailable", reason: "PROCESS_OBSERVATION_UNAVAILABLE" };
+    }
+    if (result.kind === "present" && result.snapshot) {
+      snapshots.push(result.snapshot);
+    }
+  }
+  return snapshots.length === 0
+    ? { state: "observed-empty", snapshots }
+    : { state: "observed-present", snapshots };
+}
+
 export interface IdentityMetadata {
   readonly executionAttemptId: string;
   readonly supervisorGeneration: string;

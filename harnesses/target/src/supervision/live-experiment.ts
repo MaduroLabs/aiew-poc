@@ -381,6 +381,9 @@ interface CleanupResult {
 }
 
 export async function cleanupRegistry(registry: FixtureOwnershipRegistry, deadline: number): Promise<CleanupResult> {
+  if (remaining(deadline) <= 0) {
+    return { verified: false, state: "unavailable", reason: "CLEANUP_DEADLINE_EXPIRED" };
+  }
   const initial = registry.enumerate();
   if (initial.state === "unavailable") {
     return { verified: false, state: "unavailable", reason: initial.reason };
@@ -448,7 +451,7 @@ export async function runLiveExperimentSuite(): Promise<LiveSuiteResult> {
           identities: registry.activeIdentities(),
         });
       }
-      cleanup = await cleanupRegistry(registry, Math.min(suiteDeadline, Date.now() + maxExperimentMs));
+      cleanup = await cleanupRegistry(registry, experimentDeadline);
       if (!cleanup.verified) {
         stopLaunching = true;
         break;

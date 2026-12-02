@@ -102,7 +102,7 @@ export class OperationJournal {
     }
     this.entries.set(entry[0], {
       ...entry[1],
-      effectHistory: [...entry[1].effectHistory, observation],
+      effectHistory: [...entry[1].effectHistory, { ...observation }],
     });
     return true;
   }

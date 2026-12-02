@@ -9,7 +9,7 @@ Technical status rule: documentary evidence, inventory, CLI help, or a mock does
 | Stage | Status | Current evidence |
 |---|---|---|
 | H0a | Conditional / publication-cleared | Source bytes and local inventory verified; approved generic references contain no prohibited sensitive values |
-| H1a | Complete — synthetic sub-assertions only | 48/48 deterministic tests pass after PR review corrections; aggregate VAL statuses remain Pending |
+| H1a | Complete — synthetic sub-assertions only | 60/60 deterministic tests pass after PR review corrections round 2; aggregate VAL statuses remain Pending |
 | H2a | Not started | No process experiment authorized |
 | H2b | Not started | No fencing experiment authorized |
 | H3a | Not started | No confinement experiment authorized |

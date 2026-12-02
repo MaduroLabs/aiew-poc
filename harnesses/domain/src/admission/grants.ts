@@ -6,6 +6,7 @@ import { validReservation } from "./routes.js";
 export interface ExecutionGrant {
   readonly grantId: string;
   readonly issuer: SyntheticPrincipal;
+  readonly holder: SyntheticPrincipal;
   readonly subject: ExecutionSubject;
   readonly allowedOperations: readonly Operation[];
   readonly resourceScope: ResourceScope;
@@ -20,6 +21,7 @@ export interface ExecutionGrant {
 export interface GrantRequest {
   readonly grantId: string;
   readonly issuer: SyntheticPrincipal;
+  readonly holder: SyntheticPrincipal;
   readonly subject: ExecutionSubject;
   readonly allowedOperations: readonly Operation[];
   readonly resourceScope: ResourceScope;
@@ -36,6 +38,7 @@ export type GrantAdmission =
 
 export type GrantDenialCode =
   | "MISSING_AUTHORITY"
+  | "UNAUTHORIZED_CALLER"
   | "ROOT_PARENT_FORBIDDEN"
   | "INVALID_GRANT_ID"
   | "INVALID_SUBJECT"
@@ -76,6 +79,17 @@ interface Usage {
   attempts: number;
 }
 
+function validPrincipal(principal: SyntheticPrincipal): boolean {
+  return Boolean(principal)
+    && Boolean(principal.id)
+    && (principal.kind === "owner" || principal.kind === "agent")
+    && principal.verified === true;
+}
+
+function samePrincipal(left: SyntheticPrincipal, right: SyntheticPrincipal): boolean {
+  return left.id === right.id && left.kind === right.kind;
+}
+
 function validSubject(subject: ExecutionSubject): boolean {
   if (!subject || !subject.projectId) {
     return false;
@@ -110,7 +124,9 @@ function validateRequest(
   if (!request.grantId) {
     return { admitted: false, code: "INVALID_GRANT_ID" };
   }
-  if (!request.issuer?.id || !request.issuer.verified || (role === "root" && request.issuer.kind !== "owner")) {
+  if (!validPrincipal(request.issuer)
+    || !validPrincipal(request.holder)
+    || (role === "root" && request.issuer.kind !== "owner")) {
     return { admitted: false, code: "MISSING_AUTHORITY" };
   }
   if (!validSubject(request.subject)) {
@@ -144,9 +160,7 @@ function validateRequest(
 }
 
 function cloneSubject(subject: ExecutionSubject): ExecutionSubject {
-  return subject.kind === "exploration"
-    ? { ...subject }
-    : { ...subject };
+  return { ...subject };
 }
 
 function cloneScope(scope: ResourceScope): ResourceScope {
@@ -161,6 +175,7 @@ function toGrant(request: GrantRequest | ExecutionGrant): ExecutionGrant {
   const grant: ExecutionGrant = {
     grantId: request.grantId,
     issuer: { ...request.issuer },
+    holder: { ...request.holder },
     subject: cloneSubject(request.subject),
     allowedOperations: [...request.allowedOperations],
     resourceScope: cloneScope(request.resourceScope),
@@ -169,9 +184,12 @@ function toGrant(request: GrantRequest | ExecutionGrant): ExecutionGrant {
     policyVersion: request.policyVersion,
     budget: { ...request.budget },
   };
-  return request.parentGrantId === undefined
+  const withParent = request.parentGrantId === undefined
     ? grant
     : { ...grant, parentGrantId: request.parentGrantId };
+  return "revokedAt" in request && request.revokedAt !== undefined
+    ? { ...withParent, revokedAt: request.revokedAt }
+    : withParent;
 }
 
 function budgetContained(parent: BudgetReservation, child: BudgetReservation): boolean {
@@ -194,7 +212,9 @@ export function admitGrant(request: GrantRequest, now: number, policyVersion = r
 
 export class GrantRegistry {
   private readonly grants = new Map<string, ExecutionGrant>();
+  /** Outstanding reservations made directly by each grant for its children. */
   private readonly childReservations = new Map<string, Usage>();
+  /** Consumed budget, including operations performed by descendants. */
   private readonly usage = new Map<string, Usage>();
 
   public constructor(private policyVersion: string) {}
@@ -217,7 +237,10 @@ export class GrantRegistry {
     return admission;
   }
 
-  public delegate(childRequest: GrantRequest, now: number): GrantAdmission {
+  public delegate(childRequest: GrantRequest, caller: SyntheticPrincipal, now: number): GrantAdmission {
+    if (!validPrincipal(caller)) {
+      return { admitted: false, code: "MISSING_AUTHORITY" };
+    }
     const parentGrantId = childRequest.parentGrantId;
     if (!parentGrantId) {
       return { admitted: false, code: "PARENT_REQUIRED" };
@@ -228,6 +251,12 @@ export class GrantRegistry {
     const parent = this.grants.get(parentGrantId);
     if (!parent) {
       return { admitted: false, code: "PARENT_NOT_FOUND" };
+    }
+    if (!samePrincipal(caller, parent.holder)) {
+      return { admitted: false, code: "UNAUTHORIZED_CALLER" };
+    }
+    if (!samePrincipal(childRequest.issuer, caller)) {
+      return { admitted: false, code: "UNAUTHORIZED_CALLER" };
     }
     const chain = this.currentChain(parent.grantId, now);
     if (!chain.admitted) {
@@ -251,22 +280,19 @@ export class GrantRegistry {
       return { admitted: false, code: "PARENT_CONTAINMENT_FAILED" };
     }
 
-    for (const ancestor of chain.chain) {
-      const reserved = this.childReservations.get(ancestor.grantId) ?? { operations: 0, attempts: 0 };
-      const used = this.usage.get(ancestor.grantId) ?? { operations: 0, attempts: 0 };
-      if (reserved.operations + used.operations + child.budget.maxOperations > ancestor.budget.maxOperations
-        || reserved.attempts + used.attempts + child.budget.maxAttempts > ancestor.budget.maxAttempts
-        || child.budget.expiresAt > ancestor.budget.expiresAt) {
-        return { admitted: false, code: "PARENT_BUDGET_EXHAUSTED" };
-      }
+    // A nested child allocates from its immediate parent's already allocated budget.
+    // Ancestors retain their existing reservation for the whole intermediate grant.
+    const reserved = this.childReservations.get(parent.grantId) ?? { operations: 0, attempts: 0 };
+    const used = this.usage.get(parent.grantId) ?? { operations: 0, attempts: 0 };
+    if (reserved.operations + used.operations + child.budget.maxOperations > parent.budget.maxOperations
+      || reserved.attempts + used.attempts + child.budget.maxAttempts > parent.budget.maxAttempts
+      || child.budget.expiresAt > parent.budget.expiresAt) {
+      return { admitted: false, code: "PARENT_BUDGET_EXHAUSTED" };
     }
-    for (const ancestor of chain.chain) {
-      const existing = this.childReservations.get(ancestor.grantId) ?? { operations: 0, attempts: 0 };
-      this.childReservations.set(ancestor.grantId, {
-        operations: existing.operations + child.budget.maxOperations,
-        attempts: existing.attempts + child.budget.maxAttempts,
-      });
-    }
+    this.childReservations.set(parent.grantId, {
+      operations: reserved.operations + child.budget.maxOperations,
+      attempts: reserved.attempts + child.budget.maxAttempts,
+    });
     this.grants.set(child.grantId, child);
     this.usage.set(child.grantId, { operations: 0, attempts: 0 });
     return { admitted: true, grant: toGrant(child) };
@@ -277,11 +303,19 @@ export class GrantRegistry {
     if (!grant || grant.revokedAt !== undefined || !Number.isFinite(at)) {
       return false;
     }
-    this.grants.set(grantId, { ...grant, revokedAt: at });
+    this.grants.set(grantId, toGrant({ ...grant, revokedAt: at }));
     return true;
   }
 
-  public admitOperation(grantId: string, request: OperationRequest, now: number): OperationAdmission {
+  public admitOperation(
+    grantId: string,
+    caller: SyntheticPrincipal,
+    request: OperationRequest,
+    now: number,
+  ): OperationAdmission {
+    if (!validPrincipal(caller)) {
+      return { admitted: false, code: "MISSING_AUTHORITY" };
+    }
     const chain = this.currentChain(grantId, now);
     if (!chain.admitted) {
       return chain;
@@ -290,20 +324,46 @@ export class GrantRegistry {
     if (!grant) {
       return { admitted: false, code: "GRANT_NOT_FOUND" };
     }
+    if (!samePrincipal(caller, grant.holder)) {
+      return { admitted: false, code: "UNAUTHORIZED_CALLER" };
+    }
     if (!sameSubject(grant.subject, request.subject)
       || grant.targetBinding !== request.targetBinding
       || !scopeAllows(grant.resourceScope, grant.allowedOperations, request.repositoryId, request.path, request.operation)) {
       return { admitted: false, code: "OPERATION_NOT_AUTHORIZED" };
     }
-    for (const ancestor of chain.chain) {
+    for (let index = 0; index < chain.chain.length; index += 1) {
+      const ancestor = chain.chain[index];
+      if (!ancestor) {
+        return { admitted: false, code: "PARENT_CONTAINMENT_FAILED" };
+      }
       const used = this.usage.get(ancestor.grantId) ?? { operations: 0, attempts: 0 };
-      if (used.operations >= ancestor.budget.maxOperations || used.attempts >= ancestor.budget.maxAttempts) {
+      const reserved = this.childReservations.get(ancestor.grantId) ?? { operations: 0, attempts: 0 };
+      const nextReservedOperations = index > 0 ? reserved.operations - 1 : reserved.operations;
+      const nextReservedAttempts = index > 0 ? reserved.attempts - 1 : reserved.attempts;
+      if (used.operations + 1 + nextReservedOperations > ancestor.budget.maxOperations
+        || used.attempts + 1 + nextReservedAttempts > ancestor.budget.maxAttempts
+        || (index > 0 && (reserved.operations < 1 || reserved.attempts < 1))) {
         return { admitted: false, code: "BUDGET_EXHAUSTED" };
       }
     }
-    for (const ancestor of chain.chain) {
+    for (let index = 0; index < chain.chain.length; index += 1) {
+      const ancestor = chain.chain[index];
+      if (!ancestor) {
+        return { admitted: false, code: "PARENT_CONTAINMENT_FAILED" };
+      }
       const used = this.usage.get(ancestor.grantId) ?? { operations: 0, attempts: 0 };
-      this.usage.set(ancestor.grantId, { ...used, operations: used.operations + 1, attempts: used.attempts + 1 });
+      this.usage.set(ancestor.grantId, {
+        operations: used.operations + 1,
+        attempts: used.attempts + 1,
+      });
+      if (index > 0) {
+        const reserved = this.childReservations.get(ancestor.grantId) ?? { operations: 0, attempts: 0 };
+        this.childReservations.set(ancestor.grantId, {
+          operations: reserved.operations - 1,
+          attempts: reserved.attempts - 1,
+        });
+      }
     }
     return { admitted: true, grant: toGrant(grant) };
   }
@@ -337,7 +397,7 @@ export class GrantRegistry {
       if (current.policyVersion !== this.policyVersion) {
         return { admitted: false, code: "PARENT_POLICY_STALE" };
       }
-      if (!current.issuer.verified || !validSubject(current.subject)) {
+      if (!validPrincipal(current.issuer) || !validPrincipal(current.holder) || !validSubject(current.subject)) {
         return { admitted: false, code: "MISSING_AUTHORITY" };
       }
       chain.push(current);
@@ -353,7 +413,8 @@ export class GrantRegistry {
       if (!child || !parent) {
         return { admitted: false, code: "PARENT_CONTAINMENT_FAILED" };
       }
-      if (!sameSubject(child.subject, parent.subject)
+      if (!samePrincipal(child.issuer, parent.holder)
+        || !sameSubject(child.subject, parent.subject)
         || child.targetBinding !== parent.targetBinding
         || child.expiresAt > parent.expiresAt
         || !budgetContained(parent.budget, child.budget)
@@ -365,8 +426,13 @@ export class GrantRegistry {
   }
 }
 
-export function delegateGrant(registry: GrantRegistry, childRequest: GrantRequest, now: number): GrantAdmission {
-  return registry.delegate(childRequest, now);
+export function delegateGrant(
+  registry: GrantRegistry,
+  childRequest: GrantRequest,
+  caller: SyntheticPrincipal,
+  now: number,
+): GrantAdmission {
+  return registry.delegate(childRequest, caller, now);
 }
 
 export function revokeGrant(grant: ExecutionGrant, at: number): ExecutionGrant {
@@ -376,8 +442,9 @@ export function revokeGrant(grant: ExecutionGrant, at: number): ExecutionGrant {
 export function grantAllows(
   registry: GrantRegistry,
   grantId: string,
+  caller: SyntheticPrincipal,
   request: OperationRequest,
   now: number,
 ): OperationAdmission {
-  return registry.admitOperation(grantId, request, now);
+  return registry.admitOperation(grantId, caller, request, now);
 }

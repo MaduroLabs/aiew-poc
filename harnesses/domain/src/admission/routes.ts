@@ -8,7 +8,7 @@ export interface RouteRequest {
 
 export type RouteAdmission =
   | { readonly admitted: true; readonly route: "codex-subscription"; readonly reservation: BudgetReservation }
-  | { readonly admitted: false; readonly code: "UNKNOWN_ELIGIBILITY" | "UNAVAILABLE_ROUTE" | "METERED_FALLBACK_DENIED" | "INVALID_RESERVATION" };
+  | { readonly admitted: false; readonly code: "UNKNOWN_ELIGIBILITY" | "UNAVAILABLE_ROUTE" | "UNSUPPORTED_ELIGIBILITY" | "METERED_FALLBACK_DENIED" | "INVALID_RESERVATION" };
 
 export function admitRoute(policy: AdmissionPolicy, request: RouteRequest, now: number): RouteAdmission {
   if (request.route === "metered-api") {
@@ -26,6 +26,9 @@ export function admitSubscription(policy: AdmissionPolicy, request: RouteRequest
   }
   if (request.eligibility === "unavailable") {
     return { admitted: false, code: "UNAVAILABLE_ROUTE" };
+  }
+  if (request.eligibility !== "eligible") {
+    return { admitted: false, code: "UNSUPPORTED_ELIGIBILITY" };
   }
   if (!validReservation(request.reservation, now)) {
     return { admitted: false, code: "INVALID_RESERVATION" };

@@ -51,8 +51,8 @@ export class ProposalLedger {
     }
     const proposal: ProposedTaskRevision = {
       proposalId,
-      subject,
-      proposedBy,
+      subject: { ...subject },
+      proposedBy: { ...proposedBy },
       expectedRevision: subject.revision,
       status: "proposed",
       confirmationCount: 0,
@@ -99,7 +99,7 @@ export class ProposalLedger {
     const next: ProposedTaskRevision = {
       ...proposal,
       status: nextStatus,
-      confirmedBy: input.decidedBy,
+      confirmedBy: { ...input.decidedBy },
       confirmationCount: proposal.confirmationCount + 1,
       decisionId: input.decisionId,
       decisionFingerprint,

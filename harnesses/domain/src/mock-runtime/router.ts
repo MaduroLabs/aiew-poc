@@ -17,7 +17,7 @@ export type SubmissionResult =
 
 export type RouterResult =
   | { readonly accepted: true; readonly duplicate: boolean; readonly request: PendingApproval }
-  | { readonly accepted: false; readonly code: "UNKNOWN_REQUEST" | "STALE_EPOCH" | "EXPIRED" | "REVOKED" | "NO_APPROVAL" | "TERMINAL_CONFLICT" };
+  | { readonly accepted: false; readonly code: "INVALID_REQUEST" | "UNKNOWN_REQUEST" | "STALE_EPOCH" | "EXPIRED" | "REVOKED" | "NO_APPROVAL" | "TERMINAL_CONFLICT" };
 
 function cloneRequest(request: PendingApproval): PendingApproval {
   return request.settlementFingerprint === undefined
@@ -92,6 +92,9 @@ export class MockRuntimeRouter {
     decision: "approve" | "reject",
     now: number,
   ): RouterResult {
+    if (!Number.isFinite(now) || (decision !== "approve" && decision !== "reject")) {
+      return { accepted: false, code: "INVALID_REQUEST" };
+    }
     const request = this.pending.get(requestId);
     if (!request) {
       return { accepted: false, code: this.knownRequests.has(requestId) ? "NO_APPROVAL" : "UNKNOWN_REQUEST" };

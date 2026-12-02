@@ -45,14 +45,16 @@ const hostDigest = createHash("sha256").update(os.hostname()).digest("hex").slic
 export const anonymizedHostIdentity = `host-${hostDigest}`;
 
 function parseSnapshot(line: string): ProcessSnapshot | undefined {
-  const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.{24})\s+(\S+)\s+(.*)$/);
+  const match = process.platform === "darwin"
+    ? line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.{24})\s+(\S+)\s+(.*)$/)
+    : line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/);
   if (!match) {
     return undefined;
   }
   const pidText = match[1];
   const parentPidText = match[2];
   const processGroupIdText = match[3];
-  const startIdentity = match[4];
+  const startIdentity = process.platform === "darwin" ? `lstart:${match[4] ?? ""}` : `etimes:${match[4] ?? ""}`;
   const state = match[5];
   const command = match[6];
   if (!pidText || !parentPidText || !processGroupIdText || !startIdentity || !state || command === undefined) {
@@ -145,6 +147,12 @@ function ps(args: readonly string[]): PsResult {
   }
 }
 
+function processTableArgs(): readonly string[] {
+  return process.platform === "darwin"
+    ? ["-axo", "pid=,ppid=,pgid=,lstart=,stat=,command="]
+    : ["-eo", "pid=,ppid=,pgid=,etimes=,stat=,args="];
+}
+
 export interface SnapshotRead {
   readonly kind: "present" | "absent" | "unavailable";
   readonly snapshot?: ProcessSnapshot;
@@ -154,7 +162,9 @@ export function readSnapshotResult(pid: number): SnapshotRead {
   if (!Number.isSafeInteger(pid) || pid <= 0) {
     return { kind: "unavailable" };
   }
-  const result = ps(["-p", String(pid), "-o", "pid=,ppid=,pgid=,lstart=,stat=,command="]);
+  const result = ps(process.platform === "darwin"
+    ? ["-p", String(pid), "-o", "pid=,ppid=,pgid=,lstart=,stat=,command="]
+    : ["-p", String(pid), "-o", "pid=,ppid=,pgid=,etimes=,stat=,args="]);
   if (result.unavailable || result.output === undefined) {
     return { kind: "unavailable" };
   }
@@ -171,7 +181,7 @@ export function readProcessSnapshot(pid: number): ProcessSnapshot | undefined {
 }
 
 export function enumerateProcessSnapshots(): ProcessEnumeration {
-  const result = ps(["-axo", "pid=,ppid=,pgid=,lstart=,stat=,command="]);
+  const result = ps(processTableArgs());
   if (result.unavailable || result.output === undefined) {
     return { state: "unavailable", reason: "PROCESS_ENUMERATION_UNAVAILABLE" };
   }

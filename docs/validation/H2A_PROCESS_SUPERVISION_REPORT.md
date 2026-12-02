@@ -25,7 +25,7 @@ No canonical knowledge file was normalized, regenerated, redacted or rewritten.
 
 The disposable implementation is under `harnesses/target/`:
 
-- `identity/process-identity.ts` captures `pid`, `ppid`, process-group ID, `ps lstart` start observation, exact fixture argument/mode/run token, execution attempt, supervisor generation, fixture run and anonymized host identity. Process-table enumeration has explicit `observed-empty`, `observed-present` and `unavailable` outcomes; malformed rows are unavailable, not empty.
+- `identity/process-identity.ts` captures `pid`, `ppid`, process-group ID, a platform-specific process-start observation (`ps lstart` on macOS and `ps etimes` on Linux), exact fixture argument/mode/run token, execution attempt, supervisor generation, fixture run and anonymized host identity. Process-table enumeration has explicit `observed-empty`, `observed-present` and `unavailable` outcomes; malformed rows are unavailable, not empty.
 - `supervision/ownership.ts` registers every expected fixture before spawn, attaches child handles/PIDs immediately, requires current-host and exact-argument identity membership, and refuses cleanup when an active process cannot be bound to a trusted registration.
 - `supervision/process-supervisor.ts` separates `Running`, `Exited`, `Unknown`, stop request, signal issuance and independently verified termination. It revalidates ownership immediately before each signal, escalates only from a still-running verified identity, makes duplicate stop requests idempotent, rejects conflicting identity sets and applies an overall deadline.
 - `fixtures/process-fixture.ts` provides ordinary, graceful, uncooperative, parent/child/grandchild, detached-descendant and self-expiring fixtures.
@@ -45,11 +45,11 @@ The final local experiment ran on:
 | CPU architecture | arm64 |
 | Node.js | v22.23.2 |
 | pnpm | 12.16.1 |
-| Process observation | `/bin/ps` with `pid`, `ppid`, `pgid`, `lstart`, `stat` and command fields |
+| Process observation | `/bin/ps` with `pid`, `ppid`, `pgid`, platform-specific `lstart`/`etimes`, `stat` and command fields |
 | Signal boundary | Node `process.kill` to one revalidated fixture PID; no `kill(-pgid)`, `pkill` or `killall` |
 | Host identity evidence | Hashed/anonymized host label only; no hostname or private path committed |
 
-The macOS `lstart` observation is second-granularity. It is not claimed to be a cryptographic or universally reliable PID-reuse proof. The harness additionally requires process-group identity and an exact synthetic fixture token; any missing or conflicting evidence blocks signaling.
+The macOS `lstart` and Linux `etimes` observations are coarse. Neither is claimed to be a cryptographic or universally reliable PID-reuse proof. The harness additionally requires process-group identity, exact fixture argument/mode/run-token parsing, trusted current-host identity and current-experiment registry membership; any missing or conflicting evidence blocks signaling.
 
 ## 5. Commands and actual results
 
@@ -65,6 +65,8 @@ The macOS `lstart` observation is second-granularity. It is not claimed to be a 
 | `git diff --exit-code origin/main...HEAD -- docs/knowledge` | 0 | Canonical knowledge unchanged |
 
 The final local live smoke output reported Darwin, Node v22.23.2, `passed=true`, cleanup state `observed-empty` and a 1.8-second suite duration. The public report intentionally omits raw PIDs, command lines, private paths and hostnames.
+
+The first hosted Linux correction run failed closed with `MALFORMED_PROCESS_ROW` before launching a second fixture; no unsafe signal or cleanup success was produced. The observation adapter was then changed to the explicit Linux `etimes` process-table format. The hosted correction run is the required CI check for this head and is reported in the PR status, separately from macOS evidence.
 
 ## 6. Live process observations
 
@@ -123,7 +125,7 @@ All 52 aggregate VAL records remain `Pending`. AC-01–20 remain `Not Tested`.
 
 The experiment supports a narrow H2a conclusion: a disposable Node supervisor can observe and terminate known local fixture processes using exact PID, process-group, start-observation and synthetic-marker checks, including a bounded SIGTERM-to-SIGKILL escalation and replacement observation after supervisor failure.
 
-It does not establish that a process group is universal fencing. A detached descendant escaped the original group and required separate identity discovery. The fixture supplied that identity through a pre-registered trusted test channel; no hostile or arbitrary descendant-discovery guarantee was claimed. `ps` observation followed by `kill` retains a residual TOCTOU window, the `lstart` field is coarse, and synthetic command markers are not authentication. No OS sandbox, filesystem boundary, network boundary, credential isolation, SSH target, resource fence, stale-writer rejection or recovery continuation was tested.
+It does not establish that a process group is universal fencing. A detached descendant escaped the original group and required separate identity discovery. The fixture supplied that identity through a pre-registered trusted test channel; no hostile or arbitrary descendant-discovery guarantee was claimed. `ps` observation followed by `kill` retains a residual TOCTOU window, the platform-specific start field is coarse, and synthetic command markers are not authentication. No OS sandbox, filesystem boundary, network boundary, credential isolation, SSH target, resource fence, stale-writer rejection or recovery continuation was tested.
 
 Accordingly, H2a is `Conditional`, not a technical Pass. Candidate C may proceed only to a separately authorized H2b resource-fencing experiment after checkpoint review. Live Codex execution remains blocked until the required supervision and H3a confinement boundaries are independently verified. The architecture consequence from A1 H2 remains active: a failed stop/fence result requires revising AD-006/007/014/022 or blocking the affected target; a TTL or label is not a substitute for an observed fence.
 
@@ -140,6 +142,7 @@ Request a new Owner checkpoint for H2b only if the Owner accepts the conditional
 ## 12. Decisions made without explicit Owner guidance
 
 - Used `/bin/ps` start/group observations and exact per-PID signaling instead of process-group-wide signaling because the authorization required immediate ownership revalidation and the escaped-descendant case needed explicit limitation evidence.
+- Selected macOS `lstart` and Linux `etimes` as platform-specific coarse start observations after the hosted Linux parser failure; this does not strengthen PID-reuse guarantees.
 - Used a synthetic command-line token as one corroborating fixture marker; it is not treated as authentication or a security boundary.
 - Classified H2a as `Conditional` because all authorized local fixture assertions passed but universal descendant ownership, PID-reuse precision and resource fencing remain unverified.
 - Kept the existing `validate-h1a` job name and added H2a deterministic and bounded smoke steps without changing repository rules.

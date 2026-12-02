@@ -61,12 +61,13 @@ The macOS `lstart` and Linux `etimes` observations are coarse. Neither is claime
 | `pnpm test` | 0 | Existing H1a suite: 60 passed, 0 failed, 0 skipped, 0 cancelled |
 | `pnpm run test:h2a` | 0 | H2a deterministic suite: 14 passed, 0 failed, 0 skipped, 0 cancelled |
 | `pnpm run test:h2a:smoke` | 0 | Seven required live observations passed; suite `passed=true`; cleanup state `observed-empty` and verified; latest local run completed in 1.46 seconds |
+| GitHub Actions `validate-h1a` (run `46994224559`) | 0 | Hosted Linux validation passed for correction head `fa7df9a7bf612f314a46d0e5e209cc14bc0a6274`, including integrity, build, 60 H1a tests, 14 H2a tests and bounded smoke |
 | `git diff --check -- . ':(exclude)docs/knowledge/**'` | 0 | No whitespace errors |
 | `git diff --exit-code origin/main...HEAD -- docs/knowledge` | 0 | Canonical knowledge unchanged |
 
 The final local live smoke output reported Darwin, Node v22.23.2, `passed=true`, cleanup state `observed-empty` and a 1.46-second suite duration. The public report intentionally omits raw PIDs, command lines, private paths and hostnames.
 
-The first hosted Linux correction run failed closed with `MALFORMED_PROCESS_ROW` before launching a second fixture; no unsafe signal or cleanup success was produced. The observation adapter was then changed to the explicit Linux `etimes` process-table format, and live cleanup was narrowed to bounded per-PID observation for registered fixtures so unrelated process-table rows cannot affect a fixture cleanup decision. The hosted correction run for the resulting head is the required CI check and is reported in the PR status, separately from macOS evidence.
+The first hosted Linux correction run failed closed with `MALFORMED_PROCESS_ROW` before launching a second fixture; no unsafe signal or cleanup success was produced. The observation adapter was then changed to the explicit Linux `etimes` process-table format, and live cleanup was narrowed to bounded per-PID observation for registered fixtures so unrelated process-table rows cannot affect a fixture cleanup decision. The hosted `validate-h1a` correction run `46994224559` passed for commit `fa7df9a`; this remains separate from macOS evidence.
 
 ## 6. Live process observations
 

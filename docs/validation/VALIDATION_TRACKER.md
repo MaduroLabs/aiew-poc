@@ -10,7 +10,7 @@ Technical status rule: documentary evidence, inventory, CLI help, or a mock does
 |---|---|---|
 | H0a | Conditional / publication-cleared | Source bytes and local inventory verified; approved generic references contain no prohibited sensitive values |
 | H1a | Complete — synthetic sub-assertions only | 60/60 deterministic tests pass after PR review corrections round 2; aggregate VAL statuses remain Pending |
-| H2a | Not started | No process experiment authorized |
+| H2a | Conditional — supervisor-only evidence complete; universal descendant ownership remains unverified | Authorized local macOS fixture suite and current hosted Linux suite passed with cleanup; Darwin ran 18 tests plus one Linux-only skip and Linux ran all 19; process-group termination is not claimed as universal fencing |
 | H2b | Not started | No fencing experiment authorized |
 | H3a | Not started | No confinement experiment authorized |
 | H0b/H4a | Not started | No live eligible route authorized |
@@ -114,3 +114,7 @@ H0a inventory is documentary evidence for the checkpoint only. It does not pass 
 ## H1a assertion note
 
 H1a exercises only the deterministic synthetic sub-assertions listed in `H1A_DOMAIN_CONTRACTS_REPORT.md`. VAL-003, VAL-005, VAL-007, VAL-009, VAL-010, VAL-011, VAL-012, and VAL-014 remain aggregate `Pending`; no technical VAL is marked Pass. AC-01–20 remain `Not Tested`.
+
+## H2a assertion note
+
+H2a exercises supervisor-only assertion evidence for VAL-017, VAL-018 and VAL-019, plus GAP-017, GAP-018, GAP-019 and AD-006, AD-007, AD-014 and AD-022. The evidence includes 19 deterministic fail-closed tests (18 pass and one Linux-only test skipped on Darwin; all 19 pass on hosted Linux), pre-registered fixture ownership, explicit per-PID process classifications, unavailable cleanup for missing/uncertain registered PIDs, cleanup checkpoints, direct-child exit-cause evidence, and separate bounded macOS and Linux fixture suites with natural exit, graceful stop, forced escalation, ordinary descendants, a detached descendant, synthetic supervisor failure and cleanup verification. Aggregate VAL-017/018/019 remain `Pending`; all other VAL records are unchanged and `Pending`; AC-01–20 remain `Not Tested`. H2a does not establish resource fencing, OS confinement, durable recovery, SSH behavior or live Codex compatibility.

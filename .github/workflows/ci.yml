@@ -51,3 +51,9 @@ jobs:
 
       - name: Run deterministic H1a tests
         run: pnpm test
+
+      - name: Run deterministic H2a tests
+        run: pnpm run test:h2a
+
+      - name: Run bounded H2a process smoke
+        run: pnpm run test:h2a:smoke

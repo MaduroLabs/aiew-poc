@@ -61,13 +61,13 @@ The macOS `lstart` observation is coarse. Linux uses the stable `/proc/<pid>/sta
 | `pnpm test` | 0 | Existing H1a suite: 60 passed, 0 failed, 0 skipped, 0 cancelled |
 | `pnpm run test:h2a` | 0 | Local Darwin run: 18 passed, 0 failed, 1 Linux-only test skipped, 0 cancelled |
 | `pnpm run test:h2a:smoke` | 0 | Seven required macOS live observations passed; direct-child exit causes matched expectations, suite `passed=true`; cleanup state `observed-empty` and verified; latest local run completed in 1.448 seconds |
-| GitHub Actions `validate-h1a` run `47000052559` | 0 | Current head `7d35d1d` passed hosted Linux integrity, build, 60 H1a tests, all 19 H2a tests including the elapsed-boundary identity regression, and seven bounded smoke scenarios; Linux smoke completed in 2.308 seconds with `cleanupVerified=true` and `observed-empty` |
+| GitHub Actions `validate-h1a` run `47000576990` | 0 | Hosted Linux validation for implementation commit `7d35d1d` and documentation-only follow-up head `2ad65e3` passed integrity, build, 60 H1a tests, all 19 H2a tests including the elapsed-boundary identity regression, and seven bounded smoke scenarios; Linux smoke completed in 2.308 seconds with `cleanupVerified=true` and `observed-empty` |
 | `git diff --check -- . ':(exclude)docs/knowledge/**'` | 0 | No whitespace errors |
 | `git diff --exit-code origin/main...HEAD -- docs/knowledge` | 0 | Canonical knowledge unchanged |
 
 The final local live smoke output reported Darwin arm64, Node v22.23.2, `passed=true`, cleanup state `observed-empty` and a 1.448-second suite duration. Natural exit reported `exitCode=0`/`signalCode=null`; ordinary stop reported `exitCode=null`/`signalCode=SIGTERM`; graceful stop reported `exitCode=0`/`signalCode=null`; uncooperative escalation reported `exitCode=null`/`signalCode=SIGKILL`. The public report intentionally omits raw PIDs, command lines, private paths and hostnames.
 
-The first hosted Linux correction run failed closed with `MALFORMED_PROCESS_ROW` before launching a second fixture; no unsafe signal or cleanup success was produced. A later hosted run passed an intermediate Linux `etimes` implementation, but that result is not reused for this correction because `etimes` is elapsed lifetime, not immutable start identity. The current hosted Linux run `47000052559` exercised `/proc/<pid>/stat` field 22, passed the elapsed-boundary identity regression, and passed the bounded smoke; Linux evidence remains separate from the macOS smoke result.
+The first hosted Linux correction run failed closed with `MALFORMED_PROCESS_ROW` before launching a second fixture; no unsafe signal or cleanup success was produced. A later hosted run passed an intermediate Linux `etimes` implementation, but that result is not reused for this correction because `etimes` is elapsed lifetime, not immutable start identity. The latest hosted Linux run `47000576990` exercised `/proc/<pid>/stat` field 22, passed the elapsed-boundary identity regression, and passed the bounded smoke; Linux evidence remains separate from the macOS smoke result.
 
 ## 6. Live process observations
 
@@ -84,7 +84,7 @@ The first hosted Linux correction run failed closed with `MALFORMED_PROCESS_ROW`
 
 A successful signal call was never treated as termination. Every positive stop required a later `Exited` observation. An uncertain or mismatched observation remained `Unknown` and did not authorize a signal.
 
-The separate hosted Linux smoke run on `47000052559` also passed all seven scenarios with the same expected natural, ordinary, graceful and uncooperative exit causes, `cleanupVerified=true` and final `observed-empty`. It is Linux evidence only and does not enlarge the macOS claim.
+The separate hosted Linux smoke run on `47000576990` also passed all seven scenarios with the same expected natural, ordinary, graceful and uncooperative exit causes, `cleanupVerified=true` and final `observed-empty`. It is Linux evidence only and does not enlarge the macOS claim.
 
 ## 7. Deterministic assertion evidence
 

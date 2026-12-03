@@ -25,13 +25,13 @@ No canonical knowledge file was normalized, regenerated, redacted or rewritten.
 
 The disposable implementation is under `harnesses/target/`:
 
-- `identity/process-identity.ts` captures `pid`, `ppid`, process-group ID, a platform-specific process-start observation (`ps lstart` on macOS and `ps etimes` on Linux), exact fixture argument/mode/run token, execution attempt, supervisor generation, fixture run and anonymized host identity. Process-table enumeration has explicit `observed-empty`, `observed-present` and `unavailable` outcomes; malformed rows are unavailable, not empty.
-- `supervision/ownership.ts` registers every expected fixture before spawn, attaches child handles/PIDs immediately, requires current-host and exact-argument identity membership, and refuses cleanup when an active process cannot be bound to a trusted registration. A registered fixture whose PID was not captured is reported as unavailable rather than allowing an observed-empty cleanup result.
+- `identity/process-identity.ts` captures `pid`, `ppid`, process-group ID, a platform-specific process-start observation (`ps lstart` on macOS and `/proc/<pid>/stat` field 22 on Linux), exact fixture argument/mode/run token, execution attempt, supervisor generation, fixture run and anonymized host identity. Process-table enumeration has explicit `observed-empty`, `observed-present` and `unavailable` outcomes; malformed rows and unavailable Linux start-identity reads are unavailable, not empty.
+- `supervision/ownership.ts` registers every expected fixture before spawn, attaches child handles/PIDs immediately, classifies every registered PID as confirmed absent/exited, present with matching ownership, present with mismatched/uncertain ownership or observation-unavailable, and refuses cleanup when an active process cannot be bound to a trusted registration. A registered fixture whose PID was not captured is reported as unavailable rather than allowing an observed-empty cleanup result. Mismatched registered-PID rows are retained and block signaling, cleanup-directory removal and subsequent launches.
 - `supervision/process-supervisor.ts` separates `Running`, `Exited`, `Unknown`, stop request, signal issuance and independently verified termination. It revalidates ownership immediately before each signal, escalates only from a still-running verified identity, makes duplicate stop requests idempotent, rejects conflicting identity sets and applies an overall deadline.
 - `fixtures/process-fixture.ts` provides ordinary, graceful, uncooperative, parent/child/grandchild, detached-descendant and self-expiring fixtures.
 - `fixtures/synthetic-supervisor.ts` starts one fixture and exits unexpectedly, allowing a replacement observer to inventory the remaining fixture.
-- `supervision/live-experiment.ts` pre-registers parent, child, grandchild, escaped and synthetic-controller ownership before launch; runs per-experiment and suite deadlines; checkpoints cleanup before every next launch; records actual signal/exit observations; and removes only its own temporary directory after final `observed-empty` verification. The live registry uses bounded per-PID observation for known registrations; missing PID ownership remains unavailable and stops further launches.
-- `test/supervision.test.ts` provides 14 deterministic tests through the actual `SafeProcessBoundary` with injected observation/signaling: registration/readiness failures, unavailable/malformed enumeration, exact token separation, host mismatch, graceful and forced termination, failed escalation, cleanup refusal, deadline bounds and conflicting stop requests.
+- `supervision/live-experiment.ts` pre-registers parent, child, grandchild, escaped and synthetic-controller ownership before launch; runs per-experiment and suite deadlines; checkpoints cleanup before every next launch; records actual signal/exit observations including direct-child `exitCode` and `signalCode`; and removes only its own temporary directory after final `observed-empty` verification. The live registry uses bounded per-PID observation for known registrations; missing or uncertain ownership remains unavailable/blocked and stops further launches.
+- `test/supervision.test.ts` provides 19 deterministic tests through the actual `SafeProcessBoundary` with injected observation/signaling: registration/readiness failures, explicit registered-PID classification, mismatch cleanup refusal, unavailable/malformed enumeration, exact token separation, host mismatch, Linux `/proc` parsing and elapsed-boundary identity, exit-cause rejection, graceful and forced termination, failed escalation, cleanup refusal, deadline bounds and conflicting stop requests.
 
 The implementation uses only Node.js built-ins. No package or lockfile dependency was added. The CI job remains named `validate-h1a`.
 
@@ -45,11 +45,11 @@ The final local experiment ran on:
 | CPU architecture | arm64 |
 | Node.js | v22.23.2 |
 | pnpm | 12.16.1 |
-| Process observation | `/bin/ps` with `pid`, `ppid`, `pgid`, platform-specific `lstart`/`etimes`, `stat` and command fields |
+| Process observation | macOS `/bin/ps` with `pid`, `ppid`, `pgid`, `lstart`, `stat` and command; Linux `/bin/ps` for row/command data plus `/proc/<pid>/stat` field 22 for start identity |
 | Signal boundary | Node `process.kill` to one revalidated fixture PID; no `kill(-pgid)`, `pkill` or `killall` |
 | Host identity evidence | Hashed/anonymized host label only; no hostname or private path committed |
 
-The macOS `lstart` and Linux `etimes` observations are coarse. Neither is claimed to be a cryptographic or universally reliable PID-reuse proof. The harness additionally requires process-group identity, exact fixture argument/mode/run-token parsing, trusted current-host identity and current-experiment registry membership; any missing or conflicting evidence blocks signaling.
+The macOS `lstart` observation is coarse. Linux uses the stable `/proc/<pid>/stat` starttime for the lifetime of a PID rather than elapsed `ps etimes`; malformed or unavailable `/proc` reads fail closed. Neither platform adapter is claimed to be a cryptographic or universally reliable PID-reuse proof. The harness additionally requires process-group identity, exact fixture argument/mode/run-token parsing, trusted current-host identity and current-experiment registry membership; any missing or conflicting evidence blocks signaling.
 
 ## 5. Commands and actual results
 
@@ -59,26 +59,26 @@ The macOS `lstart` and Linux `etimes` observations are coarse. Neither is claime
 | `pnpm run typecheck` | 0 | Strict TypeScript compilation passed |
 | `pnpm run build` | 0 | Disposable build passed |
 | `pnpm test` | 0 | Existing H1a suite: 60 passed, 0 failed, 0 skipped, 0 cancelled |
-| `pnpm run test:h2a` | 0 | H2a deterministic suite: 14 passed, 0 failed, 0 skipped, 0 cancelled |
-| `pnpm run test:h2a:smoke` | 0 | Seven required live observations passed; suite `passed=true`; cleanup state `observed-empty` and verified; latest local run completed in 1.46 seconds |
-| GitHub Actions `validate-h1a` (run `46994224559`) | 0 | Hosted Linux validation passed for correction head `fa7df9a7bf612f314a46d0e5e209cc14bc0a6274`, including integrity, build, 60 H1a tests, 14 H2a tests and bounded smoke |
+| `pnpm run test:h2a` | 0 | H2a deterministic suite: 18 passed, 0 failed, 1 Linux-only test skipped on Darwin, 0 cancelled; Linux-only start-identity test is retained for hosted Linux execution |
+| `pnpm run test:h2a:smoke` | 0 | Seven required macOS live observations passed; direct-child exit causes matched expectations, suite `passed=true`; cleanup state `observed-empty` and verified; latest local run completed in 1.448 seconds |
+| GitHub Actions `validate-h1a` | Pending current correction head | Prior hosted Linux pass is not reused: the current head replaces Linux `ps etimes` with `/proc/<pid>/stat` starttime and requires the new Linux elapsed-boundary regression |
 | `git diff --check -- . ':(exclude)docs/knowledge/**'` | 0 | No whitespace errors |
 | `git diff --exit-code origin/main...HEAD -- docs/knowledge` | 0 | Canonical knowledge unchanged |
 
-The final local live smoke output reported Darwin, Node v22.23.2, `passed=true`, cleanup state `observed-empty` and a 1.46-second suite duration. The public report intentionally omits raw PIDs, command lines, private paths and hostnames.
+The final local live smoke output reported Darwin arm64, Node v22.23.2, `passed=true`, cleanup state `observed-empty` and a 1.448-second suite duration. Natural exit reported `exitCode=0`/`signalCode=null`; ordinary stop reported `exitCode=null`/`signalCode=SIGTERM`; graceful stop reported `exitCode=0`/`signalCode=null`; uncooperative escalation reported `exitCode=null`/`signalCode=SIGKILL`. The public report intentionally omits raw PIDs, command lines, private paths and hostnames.
 
-The first hosted Linux correction run failed closed with `MALFORMED_PROCESS_ROW` before launching a second fixture; no unsafe signal or cleanup success was produced. The observation adapter was then changed to the explicit Linux `etimes` process-table format, and live cleanup was narrowed to bounded per-PID observation for registered fixtures so unrelated process-table rows cannot affect a fixture cleanup decision. The hosted `validate-h1a` correction run `46994224559` passed for commit `fa7df9a`; this remains separate from macOS evidence.
+The first hosted Linux correction run failed closed with `MALFORMED_PROCESS_ROW` before launching a second fixture; no unsafe signal or cleanup success was produced. A later hosted run passed an intermediate Linux `etimes` implementation, but that result is not reused for this correction because `etimes` is elapsed lifetime, not immutable start identity. The current adapter uses `/proc/<pid>/stat` field 22 and retains fail-closed behavior; Linux evidence must remain separate from the macOS smoke result.
 
 ## 6. Live process observations
 
 | Scenario | Actual observation | Result |
 |---|---|---|
-| Natural exit | Readiness was observed, then the bounded self-expiry occurred without a supervisor signal; a later identity observation was `Exited` | Pass for this fixture |
-| Ordinary process | Pre-registered handle/PID reached readiness; ownership was revalidated; SIGTERM was sent and final observation was `Exited` | Pass for this fixture |
-| Graceful SIGTERM | Fixture wrote a matching SIGTERM acknowledgement and exited; final observation was independently `Exited` | Pass for this fixture |
-| Uncooperative process | `gracefulObservations` remained `Running` after accepted SIGTERM; SIGKILL was actually sent and final observation was `Exited` | Pass for bounded escalation |
-| Ordinary tree | Ready records showed parent→child→grandchild PPID relationships and a shared process group; all three registered identities received verified stop | Pass for this fixture tree |
-| Escaped descendant | Ready records showed the detached child relationship and a different process group; registered exact identity was required for cleanup | Pass for known controlled descendant; universal escape discovery remains unverified |
+| Natural exit | Readiness was observed, then bounded self-expiry occurred without a supervisor signal; `exitCode=0`, `signalCode=null`; later identity observation was `Exited` | Pass for this fixture |
+| Ordinary process | Pre-registered handle/PID reached readiness; ownership was revalidated; SIGTERM was sent; `exitCode=null`, `signalCode=SIGTERM`; final observation was `Exited` | Pass for this fixture |
+| Graceful SIGTERM | Fixture wrote a matching SIGTERM acknowledgement and exited with `exitCode=0`, `signalCode=null`; final observation was independently `Exited` | Pass for this fixture |
+| Uncooperative process | `gracefulObservations` remained `Running` after accepted SIGTERM; SIGKILL was actually sent; `exitCode=null`, `signalCode=SIGKILL`; final observation was `Exited` | Pass for bounded escalation; self-expiry would not pass |
+| Ordinary tree | Ready records showed parent→child→grandchild PPID relationships and a shared process group; parent exited with `exitCode=0`, `signalCode=null`; all three registered identities received verified stop | Pass for this fixture tree |
+| Escaped descendant | Ready records showed the detached child relationship and a different process group; parent exited with `exitCode=0`, `signalCode=null`; registered exact identity was required for cleanup | Pass for known controlled descendant; universal escape discovery remains unverified |
 | Synthetic supervisor failure | Controller exited while its pre-registered fixture remained `Running`; replacement observation identified and stopped the exact fixture | Pass for this recovery observation |
 | Cleanup | Registry enumeration returned `observed-empty`; only the harness-created temporary directory was removed | Pass |
 
@@ -86,7 +86,7 @@ A successful signal call was never treated as termination. Every positive stop r
 
 ## 7. Deterministic assertion evidence
 
-The 14 tests cover:
+The 19-test suite covers:
 
 1. Authorized `SafeProcessBoundary` uses injected revalidation and signaling.
 2. Unavailable observation evidence fails closed before signaling.
@@ -95,13 +95,18 @@ The 14 tests cover:
 5. Exact fixture arguments distinguish a parent token from a descendant token.
 6. Pre-registered ownership survives readiness timeout and identity-capture failure; missing launched-fixture PID evidence produces `unavailable` cleanup rather than observed-empty.
 7. Unavailable, malformed and empty enumeration states remain distinct.
-8. Cleanup refuses unavailable enumeration and unbound active ownership.
-9. A process exiting before stop is independently observed.
-10. Graceful SIGTERM uses no forced signal.
-11. Uncooperative survival requires actual SIGKILL escalation.
-12. Failed SIGKILL escalation remains `Unknown`.
-13. Duplicate stop is idempotent while a conflicting identity set is rejected.
-14. Stop polling is bounded by an injected deadline.
+8. A registered PID with mismatched command markers remains present and blocks cleanup before signaling.
+9. Failed process-table enumeration is classified as observation-unavailable for each registered PID.
+10. Linux `/proc/<pid>/stat` parsing uses field 22 and fails closed on malformed rows.
+11. Incorrect direct-child exit causes are rejected; self-expiry cannot satisfy SIGKILL escalation.
+12. The Linux fixture start identity remains stable across an elapsed-time boundary and a start-identity mismatch is denied (Linux-only; skipped on Darwin).
+13. Cleanup refuses unavailable enumeration and unbound active ownership.
+14. A process exiting before stop is independently observed.
+15. Graceful SIGTERM uses no forced signal.
+16. Uncooperative survival requires actual SIGKILL escalation.
+17. Failed SIGKILL escalation remains `Unknown`.
+18. Duplicate stop is idempotent while a conflicting identity set is rejected.
+19. Stop polling is bounded by an injected deadline.
 
 These are injected-boundary tests, not OS security proofs. Actual local evidence is limited to the fixture scenarios in §6.
 
@@ -126,7 +131,7 @@ All 52 aggregate VAL records remain `Pending`. AC-01–20 remain `Not Tested`.
 
 The experiment supports a narrow H2a conclusion: a disposable Node supervisor can observe and terminate known local fixture processes using exact PID, process-group, start-observation and synthetic-marker checks, including a bounded SIGTERM-to-SIGKILL escalation and replacement observation after supervisor failure.
 
-It does not establish that a process group is universal fencing. A detached descendant escaped the original group and required separate identity discovery. The fixture supplied that identity through a pre-registered trusted test channel; no hostile or arbitrary descendant-discovery guarantee was claimed. `ps` observation followed by `kill` retains a residual TOCTOU window, the platform-specific start field is coarse, and synthetic command markers are not authentication. No OS sandbox, filesystem boundary, network boundary, credential isolation, SSH target, resource fence, stale-writer rejection or recovery continuation was tested.
+It does not establish that a process group is universal fencing. A detached descendant escaped the original group and required separate identity discovery. The fixture supplied that identity through a pre-registered trusted test channel; no hostile or arbitrary descendant-discovery guarantee was claimed. `ps`/`/proc` observation followed by `kill` retains a residual TOCTOU window; macOS `lstart` remains coarse, while Linux `/proc` starttime only identifies a PID instance and does not eliminate all observation races. Synthetic command markers are not authentication. No OS sandbox, filesystem boundary, network boundary, credential isolation, SSH target, resource fence, stale-writer rejection or recovery continuation was tested.
 
 Accordingly, H2a is `Conditional`, not a technical Pass. Candidate C may proceed only to a separately authorized H2b resource-fencing experiment after checkpoint review. Live Codex execution remains blocked until the required supervision and H3a confinement boundaries are independently verified. The architecture consequence from A1 H2 remains active: a failed stop/fence result requires revising AD-006/007/014/022 or blocking the affected target; a TTL or label is not a substitute for an observed fence.
 
@@ -143,7 +148,7 @@ Request a new Owner checkpoint for H2b only if the Owner accepts the conditional
 ## 12. Decisions made without explicit Owner guidance
 
 - Used `/bin/ps` start/group observations and exact per-PID signaling instead of process-group-wide signaling because the authorization required immediate ownership revalidation and the escaped-descendant case needed explicit limitation evidence.
-- Selected macOS `lstart` and Linux `etimes` as platform-specific coarse start observations after the hosted Linux parser failure; this does not strengthen PID-reuse guarantees.
+- Kept macOS `lstart` behavior and replaced Linux `ps etimes` with `/proc/<pid>/stat` field 22 starttime after review identified elapsed lifetime as insufficient for start identity; this improves same-PID instance matching but does not eliminate the documented ps-to-kill TOCTOU limitation.
 - Used a synthetic command-line token as one corroborating fixture marker; it is not treated as authentication or a security boundary.
 - Classified H2a as `Conditional` because all authorized local fixture assertions passed but universal descendant ownership, PID-reuse precision and resource fencing remain unverified.
 - Kept the existing `validate-h1a` job name and added H2a deterministic and bounded smoke steps without changing repository rules.

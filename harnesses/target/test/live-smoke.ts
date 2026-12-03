@@ -13,6 +13,7 @@ console.log(JSON.stringify({
     name: observation.name,
     result: observation.result,
     details: observation.details,
+    childExit: observation.childExit,
     stopOutcome: observation.stop?.outcome,
     signals: observation.stop?.signalAttempts.map((attempt) => ({ signal: attempt.signal, sent: attempt.sent })),
   })),

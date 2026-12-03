@@ -26,10 +26,35 @@ export interface FixtureOwnership extends FixtureRegistration {
   readonly identity?: ProcessIdentity;
 }
 
+export type RegisteredPidClassification =
+  | "confirmed-absent-or-exited"
+  | "present-matching"
+  | "present-mismatched-or-uncertain"
+  | "observation-unavailable";
+
+export interface RegisteredPidObservation {
+  readonly registrationId: string;
+  readonly pid: number;
+  readonly classification: RegisteredPidClassification;
+  readonly snapshot?: ProcessSnapshot;
+}
+
 export type EnumerationResult =
-  | { readonly state: "observed-empty"; readonly processes: readonly ProcessSnapshot[] }
-  | { readonly state: "observed-present"; readonly processes: readonly ProcessSnapshot[] }
-  | { readonly state: "unavailable"; readonly reason: string };
+  | {
+    readonly state: "observed-empty";
+    readonly processes: readonly ProcessSnapshot[];
+    readonly registeredPids: readonly RegisteredPidObservation[];
+  }
+  | {
+    readonly state: "observed-present";
+    readonly processes: readonly ProcessSnapshot[];
+    readonly registeredPids: readonly RegisteredPidObservation[];
+  }
+  | {
+    readonly state: "unavailable";
+    readonly reason: string;
+    readonly registeredPids: readonly RegisteredPidObservation[];
+  };
 
 function nonEmpty(value: string): boolean {
   return value.trim().length > 0;
@@ -152,21 +177,82 @@ export class FixtureOwnershipRegistry {
     // unavailable rather than observed-empty so cleanup cannot certify that a
     // fixture was absent merely because its PID was not captured.
     if (this.all().some((record) => record.pid === undefined)) {
-      return { state: "unavailable", reason: "REGISTERED_FIXTURE_PID_UNAVAILABLE" };
+      return {
+        state: "unavailable",
+        reason: "REGISTERED_FIXTURE_PID_UNAVAILABLE",
+        registeredPids: [],
+      };
     }
     const result = this.enumerateProcesses?.()
       ?? enumerateProcessSnapshotsForPids(this.all().flatMap((record) => record.pid === undefined ? [] : [record.pid]));
     if (result.state === "unavailable") {
-      return result;
+      return {
+        ...result,
+        registeredPids: this.all().flatMap((record) => record.pid === undefined ? [] : [{
+          registrationId: record.registrationId,
+          pid: record.pid,
+          classification: "observation-unavailable" as const,
+        }]),
+      };
     }
-    const processes = result.snapshots.filter((snapshot) => this.all().some((record) => exactFixtureCommand(snapshot.command, record)));
-    return processes.length === 0
-      ? { state: "observed-empty", processes }
-      : { state: "observed-present", processes };
+    if ((result.state === "observed-empty" && result.snapshots.length > 0)
+      || (result.state === "observed-present" && result.snapshots.length === 0)) {
+      return {
+        state: "unavailable",
+        reason: "INCONSISTENT_PROCESS_ENUMERATION",
+        registeredPids: this.all().flatMap((record) => record.pid === undefined ? [] : [{
+          registrationId: record.registrationId,
+          pid: record.pid,
+          classification: "observation-unavailable" as const,
+        }]),
+      };
+    }
+
+    const snapshotsByPid = new Map<number, ProcessSnapshot[]>();
+    for (const snapshot of result.snapshots) {
+      const snapshots = snapshotsByPid.get(snapshot.pid) ?? [];
+      snapshots.push(snapshot);
+      snapshotsByPid.set(snapshot.pid, snapshots);
+    }
+    const registeredPids: RegisteredPidObservation[] = [];
+    for (const record of this.all()) {
+      const pid = record.pid;
+      if (pid === undefined) {
+        continue;
+      }
+      const snapshots = snapshotsByPid.get(pid) ?? [];
+      const snapshot = snapshots.length === 1 ? snapshots[0] : undefined;
+      const matching = snapshot !== undefined && this.matchesSnapshotOwnership(record, snapshot);
+      const independentlyExited = matching && snapshot.state.startsWith("Z");
+      const classification: RegisteredPidClassification = snapshots.length === 0
+        ? "confirmed-absent-or-exited"
+        : snapshots.length !== 1
+          ? "present-mismatched-or-uncertain"
+          : independentlyExited
+            ? "confirmed-absent-or-exited"
+            : matching
+              ? "present-matching"
+              : "present-mismatched-or-uncertain";
+      registeredPids.push({
+        registrationId: record.registrationId,
+        pid,
+        classification,
+        ...(snapshot === undefined ? {} : { snapshot }),
+      });
+    }
+    const processes = registeredPids.flatMap((observation) => observation.classification === "present-matching" && observation.snapshot
+      ? [observation.snapshot]
+      : observation.classification === "present-mismatched-or-uncertain" && observation.snapshot
+        ? [observation.snapshot]
+        : []);
+    const hasPresent = registeredPids.some((observation) => observation.classification === "present-matching" || observation.classification === "present-mismatched-or-uncertain");
+    return hasPresent
+      ? { state: "observed-present", processes, registeredPids }
+      : { state: "observed-empty", processes, registeredPids };
   }
 
   public matchSnapshot(snapshot: ProcessSnapshot): FixtureOwnership | undefined {
-    return this.all().find((record) => (record.pid === undefined || record.pid === snapshot.pid) && exactFixtureCommand(snapshot.command, record));
+    return this.all().find((record) => this.matchesSnapshotOwnership(record, snapshot));
   }
 
   private require(registrationId: string): FixtureOwnership {
@@ -187,5 +273,14 @@ export class FixtureOwnershipRegistry {
       && identity.anonymizedHostIdentity === record.expectedHostIdentity
       && validPid(identity.pid)
       && (record.pid === undefined || identity.pid === record.pid);
+  }
+
+  private matchesSnapshotOwnership(record: FixtureOwnership, snapshot: ProcessSnapshot): boolean {
+    return record.pid === snapshot.pid
+      && exactFixtureCommand(snapshot.command, record)
+      && (record.identity === undefined
+        || (record.identity.pid === snapshot.pid
+          && record.identity.processGroupId === snapshot.processGroupId
+          && record.identity.observedStartIdentity === snapshot.observedStartIdentity));
   }
 }

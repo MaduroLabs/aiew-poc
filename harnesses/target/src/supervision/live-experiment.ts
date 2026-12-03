@@ -47,7 +47,19 @@ export interface LiveObservation {
   readonly result: "pass" | "fail";
   readonly details: string;
   readonly identities: readonly ProcessIdentity[];
+  readonly childExit?: ChildExitCause;
   readonly stop?: StopResult;
+}
+
+export interface ChildExitCause {
+  readonly exitCode: number | null;
+  readonly signalCode: NodeJS.Signals | null;
+}
+
+export function matchesExpectedExitCause(actual: ChildExitCause | undefined, expected: ChildExitCause): boolean {
+  return actual !== undefined
+    && actual.exitCode === expected.exitCode
+    && actual.signalCode === expected.signalCode;
 }
 
 export interface LiveSuiteResult {
@@ -124,23 +136,37 @@ async function waitForFile(path: string, deadline: number): Promise<void> {
   throw new Error("EXPERIMENT_DEADLINE_OR_READY_TIMEOUT");
 }
 
-async function waitForExit(child: ChildProcess, deadline: number): Promise<boolean> {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return true;
+function childExitCause(child: ChildProcess): ChildExitCause | undefined {
+  if (child.exitCode === null && child.signalCode === null) {
+    return undefined;
+  }
+  return { exitCode: child.exitCode, signalCode: child.signalCode };
+}
+
+async function waitForExit(child: ChildProcess, deadline: number): Promise<ChildExitCause | undefined> {
+  const current = childExitCause(child);
+  if (current !== undefined) {
+    return current;
   }
   return new Promise((resolve) => {
     let timer: NodeJS.Timeout | undefined;
-    const finish = (value: boolean): void => {
+    const finish = (value: ChildExitCause | undefined): void => {
       if (timer) {
         clearTimeout(timer);
       }
       child.removeListener("exit", onExit);
       resolve(value);
     };
-    const onExit = (): void => finish(true);
+    const onExit = (): void => finish(childExitCause(child));
     child.once("exit", onExit);
-    timer = setTimeout(() => finish(false), Math.max(1, remaining(deadline)));
+    timer = setTimeout(() => finish(childExitCause(child)), Math.max(1, remaining(deadline)));
   });
+}
+
+function exitCauseDetails(cause: ChildExitCause | undefined): string {
+  return cause === undefined
+    ? "exitCode=unobserved; exitSignal=unobserved"
+    : `exitCode=${cause.exitCode === null ? "null" : cause.exitCode}; exitSignal=${cause.signalCode === null ? "null" : cause.signalCode}`;
 }
 
 function readJson<T>(path: string): T {
@@ -218,7 +244,8 @@ async function ordinaryExperiment(registry: FixtureOwnershipRegistry, root: stri
   const identity = identityFor(registry, record.registrationId);
   const runningBeforeStop = new PsProcessObserver().observe(identity).state === "running";
   const result = await stopRegistered(registry, [identity], deadline);
-  const exited = await waitForExit(child, deadline);
+  const exitCause = await waitForExit(child, deadline);
+  const exited = exitCause !== undefined;
   const termination = readTermination(terminationFile);
   const gracefulAcknowledgement = mode === "graceful"
     ? termination?.runId === runId && termination.pid === identity.pid
@@ -229,13 +256,20 @@ async function ordinaryExperiment(registry: FixtureOwnershipRegistry, root: stri
     : result.gracefulObservations.some((observation) => observation.state === "running")
       && result.signalAttempts.some((attempt) => attempt.signal === "SIGTERM" && attempt.sent)
       && result.signalAttempts.some((attempt) => attempt.signal === "SIGKILL" && attempt.sent);
+  const expectedExitCause: ChildExitCause = mode === "graceful"
+    ? { exitCode: 0, signalCode: null }
+    : mode === "uncooperative"
+      ? { exitCode: null, signalCode: "SIGKILL" }
+      : { exitCode: null, signalCode: "SIGTERM" };
+  const hadExpectedExitCause = matchesExpectedExitCause(exitCause, expectedExitCause);
   const finalState = observationState(result.finalObservations);
-  const passed = runningBeforeStop && exited && gracefulAcknowledgement && hadExpectedEscalation && result.outcome === "termination-verified";
+  const passed = runningBeforeStop && exited && gracefulAcknowledgement && hadExpectedEscalation && hadExpectedExitCause && result.outcome === "termination-verified";
   return {
     name: mode === "uncooperative" ? "uncooperative escalation" : `${mode} fixture`,
     result: passed ? "pass" : "fail",
-    details: `runningBeforeStop=${runningBeforeStop}; childExited=${exited}; gracefulAck=${mode === "graceful" ? gracefulAcknowledgement : "not-required"}; signalSequence=${result.signalAttempts.map((attempt) => `${attempt.signal}:${attempt.sent}`).join(",")}; final=${finalState}; outcome=${result.outcome}`,
+    details: `runningBeforeStop=${runningBeforeStop}; childExited=${exited}; ${exitCauseDetails(exitCause)}; expectedExitCause=${hadExpectedExitCause}; gracefulAck=${mode === "graceful" ? gracefulAcknowledgement : "not-required"}; signalSequence=${result.signalAttempts.map((attempt) => `${attempt.signal}:${attempt.sent}`).join(",")}; final=${finalState}; outcome=${result.outcome}`,
     identities: [identity],
+    ...(exitCause === undefined ? {} : { childExit: exitCause }),
     stop: result,
   };
 }
@@ -251,14 +285,17 @@ async function naturalExitExperiment(registry: FixtureOwnershipRegistry, root: s
     throw new Error("NATURAL_EXIT_READY_MISMATCH");
   }
   const identity = identityFor(registry, record.registrationId);
-  const exited = await waitForExit(child, deadline);
+  const exitCause = await waitForExit(child, deadline);
+  const exited = exitCause !== undefined;
   const final = new PsProcessObserver().observe(identity);
-  const passed = exited && final.state === "exited";
+  const hadExpectedExitCause = matchesExpectedExitCause(exitCause, { exitCode: 0, signalCode: null });
+  const passed = exited && hadExpectedExitCause && final.state === "exited";
   return {
     name: "natural process exit",
     result: passed ? "pass" : "fail",
-    details: `childExited=${exited}; supervisorSignals=0; final=${final.state}; reason=${final.reason ?? "none"}`,
+    details: `childExited=${exited}; ${exitCauseDetails(exitCause)}; expectedExitCause=${hadExpectedExitCause}; supervisorSignals=0; final=${final.state}; reason=${final.reason ?? "none"}`,
     identities: [identity],
+    ...(exitCause === undefined ? {} : { childExit: exitCause }),
   };
 }
 
@@ -296,13 +333,16 @@ async function treeExperiment(registry: FixtureOwnershipRegistry, root: string, 
   const relationships = childReadyRecord.ppid === parentReadyRecord.pid && grandchildReadyRecord.ppid === childReadyRecord.pid;
   const sameGroup = identities.every((identity) => identity.processGroupId === identities[0]?.processGroupId);
   const result = await stopRegistered(registry, identities, deadline);
-  const parentExited = await waitForExit(parent, deadline);
-  const passed = relationships && sameGroup && parentExited && result.outcome === "termination-verified";
+  const parentExitCause = await waitForExit(parent, deadline);
+  const parentExited = parentExitCause !== undefined;
+  const hadExpectedExitCause = matchesExpectedExitCause(parentExitCause, { exitCode: 0, signalCode: null });
+  const passed = relationships && sameGroup && parentExited && hadExpectedExitCause && result.outcome === "termination-verified";
   return {
     name: "ordinary process tree",
     result: passed ? "pass" : "fail",
-    details: `parentChildGrandchild=${relationships}; sameProcessGroup=${sameGroup}; parentExited=${parentExited}; signalCount=${result.signalAttempts.filter((attempt) => attempt.sent).length}; outcome=${result.outcome}`,
+    details: `parentChildGrandchild=${relationships}; sameProcessGroup=${sameGroup}; parentExited=${parentExited}; ${exitCauseDetails(parentExitCause)}; expectedExitCause=${hadExpectedExitCause}; signalCount=${result.signalAttempts.filter((attempt) => attempt.sent).length}; outcome=${result.outcome}`,
     identities,
+    ...(parentExitCause === undefined ? {} : { childExit: parentExitCause }),
     stop: result,
   };
 }
@@ -329,13 +369,16 @@ async function escapedExperiment(registry: FixtureOwnershipRegistry, root: strin
   const escapedProcessGroup = identities[0]?.processGroupId !== identities[1]?.processGroupId;
   const parentRelationship = escapedReadyRecord.ppid === parentReadyRecord.pid;
   const result = await stopRegistered(registry, identities, deadline);
-  const parentExited = await waitForExit(parent, deadline);
-  const passed = escapedProcessGroup && parentRelationship && parentExited && result.outcome === "termination-verified";
+  const parentExitCause = await waitForExit(parent, deadline);
+  const parentExited = parentExitCause !== undefined;
+  const hadExpectedExitCause = matchesExpectedExitCause(parentExitCause, { exitCode: 0, signalCode: null });
+  const passed = escapedProcessGroup && parentRelationship && parentExited && hadExpectedExitCause && result.outcome === "termination-verified";
   return {
     name: "escaped descendant",
     result: passed ? "pass" : "fail",
-    details: `escapedDifferentProcessGroup=${escapedProcessGroup}; parentRelationship=${parentRelationship}; parentExited=${parentExited}; outcome=${result.outcome}`,
+    details: `escapedDifferentProcessGroup=${escapedProcessGroup}; parentRelationship=${parentRelationship}; parentExited=${parentExited}; ${exitCauseDetails(parentExitCause)}; expectedExitCause=${hadExpectedExitCause}; outcome=${result.outcome}`,
     identities,
+    ...(parentExitCause === undefined ? {} : { childExit: parentExitCause }),
     stop: result,
   };
 }
@@ -360,16 +403,19 @@ async function supervisorFailureExperiment(registry: FixtureOwnershipRegistry, r
     throw new Error("MALFORMED_CONTROLLER_RECORD");
   }
   registry.attachPid(fixtureRecord.registrationId, record.pid as number);
-  const controllerExited = await waitForExit(controller, deadline);
+  const controllerExitCause = await waitForExit(controller, deadline);
+  const controllerExited = controllerExitCause !== undefined;
   const identity = identityFor(registry, fixtureRecord.registrationId);
   const remainedAfterControllerExit = new PsProcessObserver().observe(identity).state === "running";
   const result = await stopRegistered(registry, [identity], deadline);
-  const passed = controllerExited && remainedAfterControllerExit && result.outcome === "termination-verified";
+  const hadExpectedExitCause = matchesExpectedExitCause(controllerExitCause, { exitCode: 0, signalCode: null });
+  const passed = controllerExited && hadExpectedExitCause && remainedAfterControllerExit && result.outcome === "termination-verified";
   return {
     name: "synthetic supervisor failure",
     result: passed ? "pass" : "fail",
-    details: `controllerExited=${controllerExited}; fixtureRunningAfterControllerExit=${remainedAfterControllerExit}; outcome=${result.outcome}`,
+    details: `controllerExited=${controllerExited}; ${exitCauseDetails(controllerExitCause)}; expectedExitCause=${hadExpectedExitCause}; fixtureRunningAfterControllerExit=${remainedAfterControllerExit}; outcome=${result.outcome}`,
     identities: [identity],
+    ...(controllerExitCause === undefined ? {} : { childExit: controllerExitCause }),
     stop: result,
   };
 }
@@ -387,6 +433,9 @@ export async function cleanupRegistry(registry: FixtureOwnershipRegistry, deadli
   const initial = registry.enumerate();
   if (initial.state === "unavailable") {
     return { verified: false, state: "unavailable", reason: initial.reason };
+  }
+  if (initial.registeredPids.some((observation) => observation.classification === "present-mismatched-or-uncertain" || observation.classification === "observation-unavailable")) {
+    return { verified: false, state: "observed-present", reason: "REGISTERED_PROCESS_OWNERSHIP_UNCERTAIN" };
   }
   if (initial.state === "observed-present") {
     const observer = new PsProcessObserver();
@@ -410,6 +459,9 @@ export async function cleanupRegistry(registry: FixtureOwnershipRegistry, deadli
   const final = registry.enumerate();
   if (final.state === "unavailable") {
     return { verified: false, state: "unavailable", reason: final.reason };
+  }
+  if (final.registeredPids.some((observation) => observation.classification === "present-mismatched-or-uncertain" || observation.classification === "observation-unavailable")) {
+    return { verified: false, state: "observed-present", reason: "REGISTERED_PROCESS_OWNERSHIP_UNCERTAIN" };
   }
   if (final.state === "observed-present") {
     return { verified: false, state: "observed-present", reason: "FIXTURE_SURVIVOR_AFTER_CLEANUP" };

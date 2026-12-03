@@ -1,15 +1,26 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
 import { test } from "node:test";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   anonymizedHostIdentity,
+  captureProcessIdentity,
   exactFixtureCommand,
+  parseLinuxProcStat,
+  PsProcessObserver,
+  readSnapshotResult,
   type ProcessIdentity,
+  type ProcessEnumeration,
   type ProcessObservation,
   type ProcessObserver,
 } from "../src/identity/process-identity.js";
 import { FixtureOwnershipRegistry } from "../src/supervision/ownership.js";
-import { cleanupRegistry } from "../src/supervision/live-experiment.js";
+import { cleanupRegistry, matchesExpectedExitCause } from "../src/supervision/live-experiment.js";
 import {
   ProcessSupervisor,
   SafeProcessBoundary,
@@ -35,7 +46,7 @@ function key(identity: ProcessIdentity): string {
   return `${identity.pid}:${identity.processGroupId}:${identity.observedStartIdentity}:${identity.fixtureToken}`;
 }
 
-function registryFor(identity: ProcessIdentity = baseIdentity, enumerateProcesses = () => ({ state: "observed-empty" as const, snapshots: [] })) : FixtureOwnershipRegistry {
+function registryFor(identity: ProcessIdentity = baseIdentity, enumerateProcesses: () => ProcessEnumeration = () => ({ state: "observed-empty", snapshots: [] })) : FixtureOwnershipRegistry {
   const registry = new FixtureOwnershipRegistry(enumerateProcesses);
   registry.register({
     registrationId: "experiment:fixture-token-test",
@@ -180,16 +191,130 @@ test("pre-registered ownership survives readiness timeout and identity-capture e
   assert.deepEqual(registry.enumerate(), {
     state: "unavailable",
     reason: "REGISTERED_FIXTURE_PID_UNAVAILABLE",
+    registeredPids: [],
   });
 });
 
 test("unavailable and malformed process enumeration remain explicit", () => {
   const unavailable = new FixtureOwnershipRegistry(() => ({ state: "unavailable", reason: "INJECTED_UNAVAILABLE" }));
-  assert.deepEqual(unavailable.enumerate(), { state: "unavailable", reason: "INJECTED_UNAVAILABLE" });
+  assert.deepEqual(unavailable.enumerate(), { state: "unavailable", reason: "INJECTED_UNAVAILABLE", registeredPids: [] });
   const malformed = new FixtureOwnershipRegistry(() => ({ state: "unavailable", reason: "MALFORMED_PROCESS_ROW" }));
-  assert.deepEqual(malformed.enumerate(), { state: "unavailable", reason: "MALFORMED_PROCESS_ROW" });
+  assert.deepEqual(malformed.enumerate(), { state: "unavailable", reason: "MALFORMED_PROCESS_ROW", registeredPids: [] });
   const empty = new FixtureOwnershipRegistry(() => ({ state: "observed-empty", snapshots: [] }));
-  assert.deepEqual(empty.enumerate(), { state: "observed-empty", processes: [] });
+  assert.deepEqual(empty.enumerate(), { state: "observed-empty", processes: [], registeredPids: [] });
+});
+
+test("registered PID command mismatch remains present and blocks cleanup before signaling", async () => {
+  const mismatchedSnapshot = {
+    pid: baseIdentity.pid,
+    parentPid: 1,
+    processGroupId: baseIdentity.processGroupId,
+    observedStartIdentity: baseIdentity.observedStartIdentity,
+    state: "S",
+    command: "/node /fixture/process-fixture.js --mode ordinary --run-id another-run",
+  };
+  const registry = registryFor(baseIdentity, () => ({ state: "observed-present", snapshots: [mismatchedSnapshot] }));
+  const enumeration = registry.enumerate();
+  assert.deepEqual(enumeration, {
+    state: "observed-present",
+    processes: [mismatchedSnapshot],
+    registeredPids: [{
+      registrationId: "experiment:fixture-token-test",
+      pid: baseIdentity.pid,
+      classification: "present-mismatched-or-uncertain",
+      snapshot: mismatchedSnapshot,
+    }],
+  });
+  assert.deepEqual(await cleanupRegistry(registry, Date.now() + 100), {
+    verified: false,
+    state: "observed-present",
+    reason: "REGISTERED_PROCESS_OWNERSHIP_UNCERTAIN",
+  });
+});
+
+test("failed process-table enumeration is observation-unavailable for every registered PID", async () => {
+  const registry = registryFor(baseIdentity, () => ({ state: "unavailable", reason: "PROCESS_TABLE_FAILED" }));
+  assert.deepEqual(registry.enumerate(), {
+    state: "unavailable",
+    reason: "PROCESS_TABLE_FAILED",
+    registeredPids: [{
+      registrationId: "experiment:fixture-token-test",
+      pid: baseIdentity.pid,
+      classification: "observation-unavailable",
+    }],
+  });
+  assert.deepEqual(await cleanupRegistry(registry, Date.now() + 100), {
+    verified: false,
+    state: "unavailable",
+    reason: "PROCESS_TABLE_FAILED",
+  });
+});
+
+test("Linux proc stat parsing uses field 22 and fails closed on malformed rows", () => {
+  const fields: string[] = Array.from({ length: 20 }, (_, index) => index === 0 ? "S" : index === 1 ? "42" : index === 2 ? "41234" : index === 19 ? "987654" : "0");
+  assert.deepEqual(parseLinuxProcStat(`123 (fixture with ) punctuation) ${fields.join(" ")}`), {
+    parentPid: 42,
+    processGroupId: 41234,
+    state: "S",
+    startTime: "987654",
+  });
+  assert.equal(parseLinuxProcStat("123 (fixture) S 42 41234"), undefined);
+  const malformedFields = [...fields];
+  malformedFields[19] = "not-a-start";
+  assert.equal(parseLinuxProcStat(`123 (fixture) ${malformedFields.join(" ")}`), undefined);
+});
+
+test("incorrect direct-child exit causes are rejected", () => {
+  assert.equal(matchesExpectedExitCause({ exitCode: 0, signalCode: null }, { exitCode: null, signalCode: "SIGKILL" }), false);
+  assert.equal(matchesExpectedExitCause({ exitCode: null, signalCode: "SIGTERM" }, { exitCode: null, signalCode: "SIGKILL" }), false);
+  assert.equal(matchesExpectedExitCause({ exitCode: null, signalCode: "SIGKILL" }, { exitCode: null, signalCode: "SIGKILL" }), true);
+});
+
+test("Linux fixture start identity remains stable across an elapsed-time boundary and denies mismatch", { skip: process.platform !== "linux" }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "aiew-h2a-linux-"));
+  const fixtureArgument = fileURLToPath(new URL("../src/fixtures/process-fixture.js", import.meta.url));
+  const runId = "linux-start-identity-regression";
+  const child = spawn(process.execPath, [
+    fixtureArgument,
+    "--mode", "ordinary",
+    "--ready-file", join(root, "ready.json"),
+    "--run-id", runId,
+    "--self-expiry-ms", "5000",
+  ], { stdio: "ignore" });
+  try {
+    const metadata = {
+      executionAttemptId: "attempt-linux-start-identity",
+      supervisorGeneration: "generation-linux-start-identity",
+      fixtureRunId: runId,
+      fixtureToken: runId,
+      fixtureArgument,
+      fixtureMode: "ordinary",
+      anonymizedHostIdentity,
+    };
+    let identity: ProcessIdentity | undefined;
+    const deadline = Date.now() + 2_000;
+    while (Date.now() < deadline && identity === undefined) {
+      if (child.pid !== undefined) {
+        identity = captureProcessIdentity(child.pid, metadata);
+      }
+      if (identity === undefined) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+    assert.ok(identity);
+    const initial = readSnapshotResult(identity.pid);
+    assert.equal(initial.kind, "present");
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    assert.equal(new PsProcessObserver().observe(identity).state, "running");
+    assert.equal(new PsProcessObserver().observe({ ...identity, observedStartIdentity: "proc-starttime:0" }).state, "unknown");
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, "exit");
+      child.kill("SIGKILL");
+      await exited;
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("cleanup refuses unavailable enumeration and unbound active ownership", async () => {

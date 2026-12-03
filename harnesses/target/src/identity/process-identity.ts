@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import os from "node:os";
 
 export interface ProcessIdentity {
@@ -44,37 +45,117 @@ export type ProcessEnumeration =
 const hostDigest = createHash("sha256").update(os.hostname()).digest("hex").slice(0, 12);
 export const anonymizedHostIdentity = `host-${hostDigest}`;
 
+export interface LinuxProcStat {
+  readonly parentPid: number;
+  readonly processGroupId: number;
+  readonly state: string;
+  readonly startTime: string;
+}
+
+/**
+ * Parse Linux /proc/<pid>/stat without splitting the comm field on spaces or
+ * parentheses. The starttime field is field 22, which is an immutable process
+ * start identity for the lifetime of a PID (unlike ps etimes).
+ */
+export function parseLinuxProcStat(contents: string): LinuxProcStat | undefined {
+  const closingParen = contents.lastIndexOf(")");
+  if (closingParen <= 0 || !/^\d+\s+\(/.test(contents.slice(0, closingParen + 1))) {
+    return undefined;
+  }
+  const fields = contents.slice(closingParen + 1).trim().split(/\s+/);
+  if (fields.length < 20) {
+    return undefined;
+  }
+  const state = fields[0];
+  const parentPidText = fields[1];
+  const processGroupIdText = fields[2];
+  const startTime = fields[19];
+  if (!state || !parentPidText || !processGroupIdText || !startTime || !/^[0-9]+$/.test(startTime)) {
+    return undefined;
+  }
+  const parentPid = Number(parentPidText);
+  const processGroupId = Number(processGroupIdText);
+  if (!Number.isSafeInteger(parentPid) || parentPid < 0
+    || !Number.isSafeInteger(processGroupId) || processGroupId <= 0) {
+    return undefined;
+  }
+  return { parentPid, processGroupId, state, startTime };
+}
+
+function readLinuxProcStat(pid: number): LinuxProcStat | undefined {
+  try {
+    return parseLinuxProcStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
 function parseSnapshot(line: string): ProcessSnapshot | undefined {
   const match = process.platform === "darwin"
     ? line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(.{24})\s+(\S+)\s+(.*)$/)
-    : line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/);
+    : process.platform === "linux"
+      ? line.trim().match(/^(\d+)\s+(.*)$/)
+      : undefined;
   if (!match) {
     return undefined;
   }
   const pidText = match[1];
-  const parentPidText = match[2];
-  const processGroupIdText = match[3];
-  const startIdentity = process.platform === "darwin" ? `lstart:${match[4] ?? ""}` : `etimes:${match[4] ?? ""}`;
-  const state = match[5];
-  const command = match[6];
-  if (!pidText || !parentPidText || !processGroupIdText || !startIdentity || !state || command === undefined) {
+  if (!pidText) {
     return undefined;
   }
   const pid = Number(pidText);
-  const parentPid = Number(parentPidText);
-  const processGroupId = Number(processGroupIdText);
-  if (!Number.isSafeInteger(pid) || pid <= 0
-    || !Number.isSafeInteger(parentPid) || parentPid < 0
-    || !Number.isSafeInteger(processGroupId) || processGroupId <= 0) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) {
+    return undefined;
+  }
+
+  const linuxStat = process.platform === "linux" ? readLinuxProcStat(pid) : undefined;
+  const parentPidText = process.platform === "darwin" ? match[2] : undefined;
+  const processGroupIdText = process.platform === "darwin" ? match[3] : undefined;
+  const startIdentity = process.platform === "darwin"
+    ? `lstart:${match[4] ?? ""}`
+    : `proc-starttime:${linuxStat?.startTime ?? ""}`;
+  const state = process.platform === "darwin" ? match[5] : undefined;
+  if (process.platform === "darwin") {
+    const command = match[6];
+    if (!parentPidText || !processGroupIdText || !startIdentity || !state || command === undefined) {
+      return undefined;
+    }
+    const parentPid = Number(parentPidText);
+    const processGroupId = Number(processGroupIdText);
+    if (!Number.isSafeInteger(parentPid) || parentPid < 0
+      || !Number.isSafeInteger(processGroupId) || processGroupId <= 0) {
+      return undefined;
+    }
+    return {
+      pid,
+      parentPid,
+      processGroupId,
+      observedStartIdentity: startIdentity.trim(),
+      state,
+      command,
+    };
+  }
+
+  const linuxRow = match[2]?.match(/^(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/);
+  if (!linuxRow || !linuxStat) {
+    return undefined;
+  }
+  const psParentPid = Number(linuxRow[1]);
+  const psProcessGroupId = Number(linuxRow[2]);
+  const linuxState = linuxRow[3];
+  const linuxCommand = linuxRow[4];
+  if (!Number.isSafeInteger(psParentPid) || psParentPid < 0
+    || !Number.isSafeInteger(psProcessGroupId) || psProcessGroupId <= 0
+    || !linuxState || linuxCommand === undefined) {
     return undefined;
   }
   return {
     pid,
-    parentPid,
-    processGroupId,
-    observedStartIdentity: startIdentity.trim(),
-    state,
-    command,
+    parentPid: linuxStat.parentPid,
+    processGroupId: linuxStat.processGroupId,
+    observedStartIdentity: `proc-starttime:${linuxStat.startTime}`,
+    state: linuxStat.state,
+    command: linuxCommand,
   };
 }
 
@@ -150,7 +231,7 @@ function ps(args: readonly string[]): PsResult {
 function processTableArgs(): readonly string[] {
   return process.platform === "darwin"
     ? ["-axo", "pid=,ppid=,pgid=,lstart=,stat=,command="]
-    : ["-eo", "pid=,ppid=,pgid=,etimes=,stat=,args="];
+    : ["-eo", "pid=,ppid=,pgid=,stat=,args="];
 }
 
 export interface SnapshotRead {
@@ -164,7 +245,7 @@ export function readSnapshotResult(pid: number): SnapshotRead {
   }
   const result = ps(process.platform === "darwin"
     ? ["-p", String(pid), "-o", "pid=,ppid=,pgid=,lstart=,stat=,command="]
-    : ["-p", String(pid), "-o", "pid=,ppid=,pgid=,etimes=,stat=,args="]);
+    : ["-p", String(pid), "-o", "pid=,ppid=,pgid=,stat=,args="]);
   if (result.unavailable || result.output === undefined) {
     return { kind: "unavailable" };
   }
